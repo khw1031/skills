@@ -49,6 +49,17 @@ Use `/kstack <task>` (Claude Code) or `$kstack <task>` (Codex) to run poteto-mod
 | `scripts/port-kstack.mjs` | Renders `skills/kstack/` (`--check`, `--bump [ref]`) |
 | `scripts/pstack-refs.mjs` | Pristine upstream copy in `.refs/pstack/` (gitignored) with per-skill CHANGELOG.md; `check`, `update` (also bumps the port) |
 
+## Overrides for installed third-party skills
+
+`skill-overrides.json` lists local changes to globally installed skills, such as making `find-skills` (vercel-labs/skills) manual-only. `npx skills update` replaces a changed skill folder whole, so re-apply the overrides after every update:
+
+```bash
+node scripts/skill-overrides.mjs update    # npx skills update -g -y, then re-apply overrides
+node scripts/skill-overrides.mjs --check   # exit 1 if an override is missing
+```
+
+`manualOnly` sets `disable-model-invocation: true` (Claude Code) and `agents/openai.yaml` `allow_implicit_invocation: false` (Codex). Both still run the skill by name: `/find-skills`, `$find-skills`.
+
 ## Adding a skill
 
 ```bash
