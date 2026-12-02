@@ -5,7 +5,8 @@
 //
 //   node scripts/pstack-refs.mjs init                 install every upstream pstack skill into .refs/pstack/
 //   node scripts/pstack-refs.mjs check                list skills that changed upstream (read-only)
-//   node scripts/pstack-refs.mjs update [--no-agy]    update the copy and prepend a CHANGELOG entry per changed skill
+//   node scripts/pstack-refs.mjs update [--no-agy]    update the copy, prepend a CHANGELOG entry per changed skill,
+//                                                     then run port-kstack.mjs --bump to the same commit
 //
 // `npx skills` has no check-only mode, and `npx skills update` replaces a changed skill folder whole,
 // so this script diffs against each skill's locked commit itself and restores CHANGELOG.md afterwards.
@@ -73,6 +74,9 @@ function report({ head, changed, added, removed }) {
   for (const skill of added) console.log(`ADDED   ${skill}`);
   for (const skill of removed) console.log(`REMOVED ${skill} (kept in .refs; delete it by hand if you no longer want it)`);
   if (changed.length + added.length + removed.length === 0) console.log("All .refs/pstack skills match upstream.");
+  const pin = JSON.parse(readFileSync(join(ROOT, "kstack-src", "upstream.lock.json"), "utf8")).commit;
+  const portStat = git("diff", "--shortstat", pin, head, "--", "pstack");
+  console.log(portStat ? `PORT    skills/kstack is pinned at ${pin.slice(0, 12)}; upstream pstack/ changed since (${portStat}). Run \`node scripts/port-kstack.mjs --bump\`.` : `PORT    skills/kstack is current (${pin.slice(0, 12)}).`);
 }
 
 function summarize(skill, diff, useAgy) {
@@ -117,7 +121,10 @@ if (command === "init") {
 } else if (command === "update") {
   const state = status();
   report(state);
-  if (state.changed.length + state.added.length === 0) process.exit(0);
+  if (state.changed.length + state.added.length === 0) {
+    console.log("Nothing to update. Run `node scripts/port-kstack.mjs --bump` by hand if the port still lags.");
+    process.exit(0);
+  }
   const kept = new Map(Object.keys(readLock()).filter((skill) => existsSync(changelogPath(skill))).map((skill) => [skill, readFileSync(changelogPath(skill), "utf8")]));
   const diffs = new Map(state.changed.map(({ skill, from, dir }) => [skill, git("diff", from, state.head, "--", dir)]));
   if (state.changed.length > 0) npxSkills("update", "-p", "-y");
@@ -136,6 +143,9 @@ if (command === "init") {
     writeFileSync(changelogPath(skill), at === -1 ? `${text.trimEnd()}\n\n${entry}` : `${text.slice(0, at + 1)}${entry}\n${text.slice(at + 1)}`);
     console.log(`CHANGELOG ${skill} updated`);
   }
+  // Keep the kstack port on the same upstream commit as this reference copy.
+  console.log(`Regenerating skills/kstack at ${state.head.slice(0, 12)}...`);
+  execFileSync("node", [join(ROOT, "scripts", "port-kstack.mjs"), "--bump", state.head], { cwd: ROOT, stdio: "inherit" });
 } else {
   console.log("usage: node scripts/pstack-refs.mjs init | check | update [--no-agy]");
   process.exit(command ? 1 : 0);

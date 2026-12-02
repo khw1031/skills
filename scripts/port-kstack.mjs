@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Generates skills/kstack/ from upstream cursor/plugins pstack at the commit pinned in
-// ports/kstack/upstream.lock.json. The output is plain Agent Skills for Claude Code and Codex.
-// Never edit skills/kstack/ by hand: change ports/kstack/ or this script, then regenerate.
+// kstack-src/upstream.lock.json. The output is plain Agent Skills for Claude Code and Codex.
+// Never edit skills/kstack/ by hand: change kstack-src/ or this script, then regenerate.
 //
 //   node scripts/port-kstack.mjs                 regenerate skills/kstack/ at the pinned commit
 //   node scripts/port-kstack.mjs --check         fail if skills/kstack/ differs from a fresh render
@@ -16,14 +16,14 @@ import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const PORT = join(ROOT, "ports", "kstack");
+const PORT = join(ROOT, "kstack-src");
+const INNER = ".skills";
 const LOCK = join(PORT, "upstream.lock.json");
 const OUT = join(ROOT, "skills", "kstack");
 const CACHE = join(ROOT, ".refs", ".cache", "cursor-plugins");
 const COMMAND = "node scripts/port-kstack.mjs";
 const UP_GENERATOR = "scripts/generate-pstack-harness-trees.mjs";
 const UP_ADAPTER = "docs/harness/claude-code.md";
-const COMPAT = "Claude Code and Codex. kstack port of pstack (cursor/plugins).";
 const NOTE = "> kstack: pstack, made compatible with Claude Code and Codex. An unofficial port of cursor/plugins pstack (MIT, Lauren Tan).";
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const LINK = /\]\(([^)\s]+)\)/g;
@@ -114,13 +114,16 @@ function render(lock) {
     .filter((name) => !config.exclude.includes(name));
 
   // Upstream path (relative to pstack/) -> output path (relative to skills/kstack/).
+  // Upstream skills live under the hidden .skills/ folder: Claude Code and Codex then list only the kstack
+  // router, and the skills keep their ../<name>/ sibling paths.
   const map = new Map();
-  for (const skill of skills) for (const path of walk(join(SKILLS, skill))) map.set(relative(PSTACK, path), relative(SKILLS, path));
-  map.set("agents/poteto-agent.md", "poteto-mode/briefs/poteto-agent.md");
-  map.set("agents/comment-sicko.md", "no-comments/briefs/comment-sicko.md");
-  map.set("README.md", "poteto-help/README.md");
+  for (const skill of skills) for (const path of walk(join(SKILLS, skill))) map.set(relative(PSTACK, path), posix.join(INNER, relative(SKILLS, path)));
+  map.set("agents/poteto-agent.md", `${INNER}/poteto-mode/briefs/poteto-agent.md`);
+  map.set("agents/comment-sicko.md", `${INNER}/no-comments/briefs/comment-sicko.md`);
+  map.set("README.md", `${INNER}/poteto-help/README.md`);
+  map.set(UP_ADAPTER, "harness/claude-code.md");
   for (const path of walk(join(PSTACK, "docs", "guide")).filter((path) => path.endsWith(".md"))) {
-    map.set(relative(PSTACK, path), posix.join("poteto-help/guide", relative(join(PSTACK, "docs", "guide"), path)));
+    map.set(relative(PSTACK, path), posix.join(INNER, "poteto-help/guide", relative(join(PSTACK, "docs", "guide"), path)));
   }
   for (const agent of readdirSync(join(PSTACK, "agents"))) {
     if (!map.has(`agents/${agent}`)) problems.push(`upstream added agents/${agent}; map it to a brief in ${COMMAND}`);
@@ -129,7 +132,7 @@ function render(lock) {
     if (doc !== "claude-code.md") problems.push(`upstream added docs/harness/${doc}; decide whether the port needs it`);
   }
 
-  // Wrapped skills get both adapters and a pointer line after their H1.
+  // Skills that use a Cursor term or name a sibling get a pointer to the adapters after their H1.
   // A sibling is named as **name**, **title** principle, `name`, `/name`, or a ../name/ link.
   const names = skills.join("|");
   const titles = skills.filter((name) => name.startsWith("principle-")).map((name) => name.slice("principle-".length)).join("|");
@@ -158,18 +161,17 @@ function render(lock) {
   }
 
   const files = new Map();
-  for (const [from, to] of map) files.set(to, { ...file(join(PSTACK, from)), from });
-  for (const skill of wrapped) {
-    files.set(`${skill}/harness/claude-code.md`, { bytes: Buffer.from(ccAdapter), executable: false, from: UP_ADAPTER });
-    files.set(`${skill}/harness/codex.md`, { bytes: Buffer.from(cxAdapter), executable: false, from: null });
-  }
+  for (const [from, to] of map) if (from !== UP_ADAPTER) files.set(to, { ...file(join(PSTACK, from)), from });
+  files.set("harness/claude-code.md", { bytes: Buffer.from(ccAdapter), executable: false, from: null });
+  files.set("harness/codex.md", { bytes: Buffer.from(cxAdapter), executable: false, from: null });
 
   const pointer =
     "Before you follow this skill, read the adapter for your harness once per session: " +
-    "[the Claude Code adapter](harness/claude-code.md) in Claude Code, [the Codex adapter](harness/codex.md) in Codex. " +
+    "[the Claude Code adapter](../../harness/claude-code.md) in Claude Code, [the Codex adapter](../../harness/codex.md) in Codex. " +
     "They map the Cursor names in pstack skills.";
+  const catalog = [];
   for (const skill of skills) {
-    const path = `${skill}/SKILL.md`;
+    const path = `${INNER}/${skill}/SKILL.md`;
     const entry = files.get(path);
     let text = entry.bytes.toString("utf8");
     const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
@@ -178,23 +180,15 @@ function render(lock) {
       continue;
     }
     const name = fm[1].match(/^name:(.*)$/m)?.[1].trim().replace(/^(["'])(.*)\1$/, "$2");
-    const description = fm[1].match(/^description:(.*)$/m)?.[1].trim() ?? "";
+    const description = fm[1].match(/^description:(.*)$/m)?.[1].trim().replace(/^(["'])(.*)\1$/, "$2") ?? "";
     if (name !== skill) problems.push(`${path} has name ${JSON.stringify(name ?? "")}, not its folder name`);
     if (!SKILL_NAME.test(skill) || skill.length > 64) problems.push(`${skill} is not a valid Agent Skills name`);
     if (!description || description.length > 1024) problems.push(`${path} description is empty or over 1024 characters`);
-    if (/^(license|compatibility|metadata):/m.test(fm[1])) problems.push(`${path} already has license, compatibility, or metadata; merge them in ${COMMAND}`);
-    const extra = `license: MIT\ncompatibility: ${COMPAT}\nmetadata:\n  collection: kstack\n  upstream: cursor/plugins/pstack\n  port: khw1031/skills`;
-    text = text.replace(fm[0], `---\n${fm[1]}\n${extra}\n---\n`);
-    // The kstack line, plus the adapter pointer for wrapped skills, goes after the H1, or after the frontmatter when there is none.
+    catalog.push({ skill, description });
+    // The kstack line, plus the adapter pointer, goes after the H1, or after the frontmatter when there is none.
     const lines = wrapped.has(skill) ? `${NOTE}\n\n${pointer}` : NOTE;
-    const head = `---\n${fm[1]}\n${extra}\n---\n`;
-    text = /^# /m.test(text) ? text.replace(/^(# .*)\n+/m, `$1\n\n${lines}\n\n`) : text.replace(head, `${head}\n${lines}\n`);
+    text = /^# /m.test(text) ? text.replace(/^(# .*)\n+/m, `$1\n\n${lines}\n\n`) : text.replace(fm[0], `${fm[0]}\n${lines}\n`);
     entry.bytes = Buffer.from(text);
-    // Codex ignores disable-model-invocation. This sidecar hides the skill from Codex's catalog; `$name` still runs it.
-    if (/^disable-model-invocation:\s*true\s*$/m.test(fm[1])) {
-      if (files.has(`${skill}/agents/openai.yaml`)) problems.push(`${skill}/agents/openai.yaml exists upstream; merge the policy in ${COMMAND}`);
-      files.set(`${skill}/agents/openai.yaml`, { bytes: Buffer.from("policy:\n  allow_implicit_invocation: false\n"), executable: false, from: null });
-    }
   }
 
   for (const patch of config.patches) {
@@ -202,7 +196,7 @@ function render(lock) {
     const text = entry?.bytes.toString("utf8") ?? "";
     const count = text.split(patch.find).length - 1;
     if (count !== 1) {
-      problems.push(`patch for ${patch.file} matched ${count} times; upstream text moved, update ports/kstack/config.json`);
+      problems.push(`patch for ${patch.file} matched ${count} times; upstream text moved, update kstack-src/config.json`);
       continue;
     }
     entry.bytes = Buffer.from(text.replace(patch.find, patch.replace));
@@ -221,14 +215,33 @@ function render(lock) {
       const target = upstreamTarget(entry.from, href);
       if (!target) return link;
       const suffix = href.slice(href.search(/[#?]|$/));
-      const out = map.get(target) ?? (target === UP_ADAPTER ? `${to.split("/")[0]}/harness/claude-code.md` : undefined);
+      const out = map.get(target);
       if (out && files.has(out)) return `](${posix.relative(posix.dirname(to), out) || posix.basename(out)}${suffix})`;
-      if (out === undefined && [...map.values()].some((value) => value.startsWith(`${target}/`))) return link;
+      if (out === undefined && [...map.keys()].some((key) => key.startsWith(`${target}/`))) {
+        const dir = posix.join(INNER, relative("skills", target));
+        if ([...files.keys()].some((key) => key.startsWith(`${dir}/`))) return `](${posix.relative(posix.dirname(to), dir)}${suffix})`;
+      }
       const kind = statSync(join(PSTACK, target)).isDirectory() ? "tree" : "blob";
       return `](${github(kind, target)}${suffix})`;
     });
     entry.bytes = Buffer.from(text);
   }
+
+  // The router: kstack-src/router.md plus a generated catalog of the bundled skills.
+  const router = readFileSync(join(PORT, "router.md"), "utf8").trimEnd();
+  if (router.match(/^name:\s*(.*)$/m)?.[1].trim() !== "kstack") problems.push("kstack-src/router.md must have name: kstack");
+  const row = ({ skill, description }) => `| \`${skill}\` | ${description.replace(/\|/g, "\\|")} |`;
+  const table = (rows) => ["| Skill | What it does and when to use it |", "| --- | --- |", ...rows.map(row)].join("\n");
+  const sections = [
+    "## Bundled skills",
+    `Generated from pstack ${lock.pluginVersion}. Each lives at \`${INNER}/<skill>/SKILL.md\` next to this file.`,
+    "### Workflows",
+    table(catalog.filter(({ skill }) => !skill.startsWith("principle-"))),
+    "### Principles",
+    table(catalog.filter(({ skill }) => skill.startsWith("principle-"))),
+  ];
+  files.set("SKILL.md", { bytes: Buffer.from(`${router}\n\n${sections.join("\n\n")}\n`), executable: false });
+  files.set("agents/openai.yaml", { bytes: Buffer.from("policy:\n  allow_implicit_invocation: false\n"), executable: false });
 
   // Every relative link in the output must land inside the output.
   for (const [to, entry] of files) {
@@ -243,31 +256,29 @@ function render(lock) {
     }
   }
 
-  const license = readFileSync(join(PSTACK, "LICENSE"));
-  for (const skill of skills) if (!files.has(`${skill}/LICENSE`)) files.set(`${skill}/LICENSE`, { bytes: license, executable: false });
-  files.set("LICENSE", { bytes: license, executable: false });
-  files.set("README.md", { bytes: Buffer.from(readme(lock, skills.length, wrapped.size)), executable: false });
+  files.set("LICENSE", { bytes: readFileSync(join(PSTACK, "LICENSE")), executable: false });
+  files.set("README.md", { bytes: Buffer.from(readme(lock, skills.length)), executable: false });
 
   return { files, problems, skills, wrapped, PSTACK, up };
 }
 
-function readme(lock, count, wrapped) {
+function readme(lock, count) {
   return `# kstack
 
 kstack is pstack, made compatible with Claude Code and Codex: an unofficial plain Agent Skills port of [pstack](${lock.repository}/tree/main/${lock.path}) by Lauren Tan (MIT).
 Generated from \`${lock.repository}\` at \`${lock.commit}\` (pstack ${lock.pluginVersion}, ${lock.date}). Do not edit this folder by hand.
 
-- ${count} skills. ${wrapped} of them carry \`harness/claude-code.md\` and \`harness/codex.md\`, which map pstack's Cursor names.
-- Invoke with \`/<name>\` in Claude Code and \`$<name>\` in Codex. There is no \`pstack:\` prefix.
-- Start with \`setup-pstack\`, then \`poteto-mode\`. \`poteto-help\` holds the upstream README and guide.
+kstack installs as one skill. Its ${count} pstack skills live in \`${INNER}/\`, so they never collide with other skills of the same name.
 
-Install all of them (the skills reference each other, so a partial install degrades):
+- Claude Code: \`/kstack <task>\` runs poteto-mode. \`/kstack <skill> <args>\` runs one bundled skill. \`/kstack help\` asks poteto-help.
+- Codex: the same with \`$kstack\`.
+- \`harness/claude-code.md\` and \`harness/codex.md\` map pstack's Cursor names.
 
 \`\`\`bash
-npx skills add https://github.com/khw1031/skills/tree/main/skills/kstack --skill '*' -a claude-code -a codex
+npx skills add https://github.com/khw1031/skills/tree/main/skills/kstack -a claude-code -a codex
 \`\`\`
 
-Regenerate with \`${COMMAND}\`. The porting guide is \`ports/kstack/PORTING.md\` in the source repository.
+Regenerate with \`${COMMAND}\`. Sources and the porting guide are in \`kstack-src/\` in the source repository.
 `;
 }
 
@@ -303,7 +314,7 @@ if (args[0] === "--bump") {
   const before = new Set(readdirSync(join(checkout(old), old.path, "skills")));
   const review = [];
   if (next.generatorSha256 !== old.generatorSha256) review.push(`upstream ${UP_GENERATOR} changed: compare its TERMS with this script`);
-  if (next.adapterSha256 !== old.adapterSha256) review.push(`upstream ${UP_ADAPTER} changed: check ports/kstack/harness/*.md still agree`);
+  if (next.adapterSha256 !== old.adapterSha256) review.push(`upstream ${UP_ADAPTER} changed: check kstack-src/harness/*.md still agree`);
   for (const skill of skills) if (!before.has(skill)) review.push(`new skill: ${skill}`);
   for (const skill of before) if (!skills.includes(skill) && !readJson(join(PORT, "config.json")).exclude.includes(skill)) review.push(`removed skill: ${skill}`);
   for (const line of review) console.log(`REVIEW ${line}`);

@@ -35,20 +35,19 @@ Each skill lives in its own directory under `skills/`. The directory name should
 
 ## kstack (pstack for Claude Code and Codex)
 
-`skills/kstack/` (kstack) is a generated, unofficial port of [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (MIT) for Claude Code and Codex. Do not edit it by hand.
+`skills/kstack/` is kstack: a generated, unofficial port of [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (MIT) for Claude Code and Codex. It installs as one skill; the 58 pstack skills live inside it in `.skills/`, so their names never collide with other skills. Do not edit it by hand.
 
 ```bash
-# Install the whole set (the skills reference each other)
-npx skills add https://github.com/khw1031/skills/tree/main/skills/kstack --skill '*' -a claude-code -a codex
-
-# Maintainers
-node scripts/pstack-refs.mjs check      # what changed upstream (reads .refs/, gitignored)
-node scripts/pstack-refs.mjs update     # refresh .refs/pstack and write per-skill CHANGELOG.md
-node scripts/port-kstack.mjs --bump     # move the pin to upstream main and regenerate skills/kstack
-node scripts/port-kstack.mjs --check    # fail if skills/kstack is stale
+npx skills add https://github.com/khw1031/skills/tree/main/skills/kstack -a claude-code -a codex
 ```
 
-See [ports/kstack/PORTING.md](ports/kstack/PORTING.md) for the porting guide.
+Use `/kstack <task>` (Claude Code) or `$kstack <task>` (Codex) to run poteto-mode, `/kstack <skill> <args>` for one bundled skill, `/kstack help` for questions.
+
+| Path | Role |
+| --- | --- |
+| `kstack-src/` | Generator inputs: upstream pin, excludes and patches, adapters, router, [porting guide](kstack-src/PORTING.md) |
+| `scripts/port-kstack.mjs` | Renders `skills/kstack/` (`--check`, `--bump [ref]`) |
+| `scripts/pstack-refs.mjs` | Pristine upstream copy in `.refs/pstack/` (gitignored) with per-skill CHANGELOG.md; `check`, `update` (also bumps the port) |
 
 ## Adding a skill
 
