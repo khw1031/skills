@@ -58,6 +58,8 @@ node scripts/skill-overrides.mjs update    # npx skills update -g -y, then re-ap
 node scripts/skill-overrides.mjs --check   # exit 1 if an override is missing
 ```
 
+An Orca automation ("전역 스킬 업데이트 + overrides", daily 09:00) runs `node ~/.agents/scripts/skill-overrides.mjs update`; that path is a symlink to this script. Manage it in Orca's Automations view.
+
 `manualOnly` sets `disable-model-invocation: true` (Claude Code) and `agents/openai.yaml` `allow_implicit_invocation: false` (Codex). Both still run the skill by name: `/find-skills`, `$find-skills`.
 
 ## Adding a skill
