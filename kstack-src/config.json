@@ -12,6 +12,11 @@
       "file": ".skills/poteto-help/SKILL.md",
       "find": "pstack is built for Cursor, and it also installs in Claude Code with `/plugin marketplace add cursor/plugins`, then `/plugin install pstack@cursor-plugins`. There, each command takes a `pstack:` prefix, such as `/pstack:poteto-mode`. The [Claude Code adapter](../../docs/harness/claude-code.md) maps the Cursor names, and a step that needs a Cursor-only feature, such as Bugbot or Automations, is skipped with a one-line note.",
       "replace": "pstack is built for Cursor. This copy is kstack: pstack made compatible with Claude Code and Codex, an unofficial port that installs as one plain Agent Skill named `kstack` (`npx skills add https://github.com/khw1031/skills/tree/main/skills/kstack`). Every pstack skill sits inside it, so commands take the `kstack` entry first: type `/kstack poteto-mode <task>` (or just `/kstack <task>`) in Claude Code and `$kstack poteto-mode <task>` in Codex. The [Claude Code adapter](../../harness/claude-code.md) and the [Codex adapter](../../harness/codex.md) map the Cursor names, and a step that needs a Cursor-only feature, such as Bugbot or Automations, is skipped with a one-line note."
+    },
+    {
+      "file": ".skills/unslop/SKILL.md",
+      "find": "# Unslop\n\n",
+      "replace": "# Unslop\n\nKorean prose: follow [unslop-ko](../unslop-ko/SKILL.md) instead. It names which rules below carry over.\n\n"
     }
   ]
 }

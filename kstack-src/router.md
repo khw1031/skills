@@ -1,6 +1,6 @@
 ---
 name: kstack
-description: "kstack is pstack (poteto's agent workflows) for Claude Code and Codex: one entry for 58 bundled skills (poteto-mode playbooks, architect, arena, swarm, interrogate, unslop, how, why, principles). Use when the user types /kstack or $kstack."
+description: "kstack is pstack (poteto's agent workflows) for Claude Code and Codex: one entry for 59 bundled skills (poteto-mode playbooks, architect, arena, swarm, interrogate, unslop, how, why, principles). Use when the user types /kstack or $kstack."
 disable-model-invocation: true
 license: MIT
 compatibility: Claude Code and Codex. kstack port of pstack (cursor/plugins).

@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Unslop
 
+Korean prose: follow [unslop-ko](../unslop-ko/SKILL.md) instead. It names which rules below carry over.
+
 > kstack: pstack, made compatible with Claude Code and Codex. An unofficial port of cursor/plugins pstack (MIT, Lauren Tan).
 
 Edit text to remove AI patterns. Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone.

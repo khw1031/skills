@@ -35,7 +35,7 @@ Each skill lives in its own directory under `skills/`. The directory name should
 
 ## kstack (pstack for Claude Code and Codex)
 
-`skills/kstack/` is kstack: a generated, unofficial port of [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (MIT) for Claude Code and Codex. It installs as one skill; the 58 pstack skills live inside it in `.skills/`, so their names never collide with other skills. Do not edit it by hand.
+`skills/kstack/` is kstack: a generated, unofficial port of [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (MIT) for Claude Code and Codex. It installs as one skill; its 59 bundled skills (58 from pstack plus `unslop-ko`, a local Korean counterpart of `unslop`) live inside it in `.skills/`, so their names never collide with other skills. Do not edit it by hand.
 
 ```bash
 npx skills add https://github.com/khw1031/skills/tree/main/skills/kstack -a claude-code -a codex
@@ -45,7 +45,8 @@ Use `/kstack <task>` (Claude Code) or `$kstack <task>` (Codex) to run poteto-mod
 
 | Path | Role |
 | --- | --- |
-| `kstack-src/` | Generator inputs: upstream pin, excludes and patches, adapters, router, [porting guide](kstack-src/PORTING.md) |
+| `kstack-src/` | Generator inputs: upstream pin, excludes and patches, adapters, router, menu, [porting guide](kstack-src/PORTING.md) |
+| `kstack-src/skills/` | Local skills written for kstack (`unslop-ko`), copied as is into `skills/kstack/.skills/` |
 | `scripts/port-kstack.mjs` | Renders `skills/kstack/` (`--check`, `--bump [ref]`) |
 | `scripts/pstack-refs.mjs` | Pristine upstream copy in `.refs/pstack/` (gitignored) with per-skill CHANGELOG.md; `check`, `update` (also bumps the port) |
 

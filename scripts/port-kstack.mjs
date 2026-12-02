@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Generates skills/kstack/ from upstream cursor/plugins pstack at the commit pinned in
-// kstack-src/upstream.lock.json. The output is plain Agent Skills for Claude Code and Codex.
+// kstack-src/upstream.lock.json, plus the local skills in kstack-src/skills/ (written for kstack, copied as is).
+// The output is plain Agent Skills for Claude Code and Codex.
 // Never edit skills/kstack/ by hand: change kstack-src/ or this script, then regenerate.
 //
 //   node scripts/port-kstack.mjs                 regenerate skills/kstack/ at the pinned commit
@@ -17,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = join(ROOT, "kstack-src");
+const LOCAL = join(PORT, "skills");
 const INNER = ".skills";
 const LOCK = join(PORT, "upstream.lock.json");
 const OUT = join(ROOT, "skills", "kstack");
@@ -109,9 +111,26 @@ function render(lock) {
   const github = (kind, path) => `${lock.repository}/${kind}/${lock.commit}/${lock.path}/${path}`;
   const problems = [];
 
-  const skills = readdirSync(SKILLS)
-    .filter((name) => existsSync(join(SKILLS, name, "SKILL.md")))
-    .filter((name) => !config.exclude.includes(name));
+  const upstreamSkills = readdirSync(SKILLS).filter((name) => existsSync(join(SKILLS, name, "SKILL.md")));
+  const skills = upstreamSkills.filter((name) => !config.exclude.includes(name));
+
+  // Local skills: kstack-src/skills/<slug>/, copied whole into .skills/<slug>/. They are not pstack, so they get
+  // no kstack NOTE line and no adapter pointer, and they must not shadow an upstream skill or a router alias.
+  const locals = [];
+  for (const name of existsSync(LOCAL) ? readdirSync(LOCAL).sort() : []) {
+    if (name === ".DS_Store") continue;
+    if (!existsSync(join(LOCAL, name, "SKILL.md"))) problems.push(`kstack-src/skills/${name} has no SKILL.md`);
+    else locals.push(name);
+  }
+  const router = readFileSync(join(PORT, "router.md"), "utf8").trimEnd();
+  const aliases = [...router.matchAll(/^\s*- `([a-z0-9-]+)[^`]*` (?:or a bare `<title>` .*)?maps to/gm)].map((match) => match[1]);
+  if (aliases.length === 0) problems.push("found no `x` maps to aliases in kstack-src/router.md; update the alias parser in this script");
+  const allTitles = upstreamSkills.filter((name) => name.startsWith("principle-")).map((name) => name.slice("principle-".length));
+  for (const skill of locals) {
+    if (upstreamSkills.includes(skill)) problems.push(`local skill ${skill} has the name of an upstream pstack skill; rename kstack-src/skills/${skill}`);
+    if (skill.startsWith("principle-")) problems.push(`local skill ${skill} starts with principle-, which is reserved for pstack principles`);
+    if (aliases.includes(skill) || allTitles.includes(skill)) problems.push(`local skill ${skill} collides with a router alias in kstack-src/router.md`);
+  }
 
   // Upstream path (relative to pstack/) -> output path (relative to skills/kstack/).
   // Upstream skills live under the hidden .skills/ folder: Claude Code and Codex then list only the kstack
@@ -164,6 +183,27 @@ function render(lock) {
   for (const [from, to] of map) if (from !== UP_ADAPTER) files.set(to, { ...file(join(PSTACK, from)), from });
   files.set("harness/claude-code.md", { bytes: Buffer.from(ccAdapter), executable: false, from: null });
   files.set("harness/codex.md", { bytes: Buffer.from(cxAdapter), executable: false, from: null });
+  // `from: null` keeps local skills out of the upstream link rewrite; the link boundary gate below checks them strictly.
+  for (const skill of locals) {
+    for (const path of walk(join(LOCAL, skill))) files.set(posix.join(INNER, skill, relative(join(LOCAL, skill), path)), { ...file(path), from: null });
+  }
+
+  // Returns the description, or undefined when the frontmatter is unusable.
+  const checkMeta = (skill, path, text) => {
+    const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
+    if (!fm) {
+      problems.push(`${path} has no frontmatter`);
+      return undefined;
+    }
+    const name = fm[1].match(/^name:(.*)$/m)?.[1].trim().replace(/^(["'])(.*)\1$/, "$2");
+    const description = fm[1].match(/^description:(.*)$/m)?.[1].trim().replace(/^(["'])(.*)\1$/, "$2") ?? "";
+    if (name !== skill) problems.push(`${path} has name ${JSON.stringify(name ?? "")}, not its folder name`);
+    if (!SKILL_NAME.test(skill) || skill.length > 64) problems.push(`${skill} is not a valid Agent Skills name`);
+    if (!description || description.length > 1024) problems.push(`${path} description is empty or over 1024 characters`);
+    // The catalog reads the description line itself, so a YAML block scalar or a wrapped value would show up broken.
+    if (/^[|>][-+0-9]*$/.test(description) || /^description:.*\n[ \t]+\S/m.test(fm[1])) problems.push(`${path} description must be one line`);
+    return { fm, description };
+  };
 
   const pointer =
     "Before you follow this skill, read the adapter for your harness once per session: " +
@@ -174,21 +214,20 @@ function render(lock) {
     const path = `${INNER}/${skill}/SKILL.md`;
     const entry = files.get(path);
     let text = entry.bytes.toString("utf8");
-    const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
-    if (!fm) {
-      problems.push(`${path} has no frontmatter`);
-      continue;
-    }
-    const name = fm[1].match(/^name:(.*)$/m)?.[1].trim().replace(/^(["'])(.*)\1$/, "$2");
-    const description = fm[1].match(/^description:(.*)$/m)?.[1].trim().replace(/^(["'])(.*)\1$/, "$2") ?? "";
-    if (name !== skill) problems.push(`${path} has name ${JSON.stringify(name ?? "")}, not its folder name`);
-    if (!SKILL_NAME.test(skill) || skill.length > 64) problems.push(`${skill} is not a valid Agent Skills name`);
-    if (!description || description.length > 1024) problems.push(`${path} description is empty or over 1024 characters`);
+    const meta = checkMeta(skill, path, text);
+    if (!meta) continue;
+    const { fm, description } = meta;
     catalog.push({ skill, description });
     // The kstack line, plus the adapter pointer, goes after the H1, or after the frontmatter when there is none.
     const lines = wrapped.has(skill) ? `${NOTE}\n\n${pointer}` : NOTE;
     text = /^# /m.test(text) ? text.replace(/^(# .*)\n+/m, `$1\n\n${lines}\n\n`) : text.replace(fm[0], `${fm[0]}\n${lines}\n`);
     entry.bytes = Buffer.from(text);
+  }
+  const localCatalog = [];
+  for (const skill of locals) {
+    const path = `${INNER}/${skill}/SKILL.md`;
+    const meta = checkMeta(skill, path, files.get(path).bytes.toString("utf8"));
+    if (meta) localCatalog.push({ skill, description: meta.description });
   }
 
   for (const patch of config.patches) {
@@ -200,6 +239,19 @@ function render(lock) {
       continue;
     }
     entry.bytes = Buffer.from(text.replace(patch.find, patch.replace));
+  }
+
+  // A local skill that cites unslop rules as `unslop N` must cite only rules that exist, and every rule, so an
+  // upstream change to unslop shows up here instead of leaving the local skill's rule map stale.
+  const unslopRules = [...(files.get(`${INNER}/unslop/SKILL.md`)?.bytes.toString("utf8") ?? "").matchAll(/^(\d+)\. /gm)].map((match) => match[1]);
+  for (const skill of locals) {
+    const cited = new Set();
+    for (const [path, entry] of files) {
+      if (!path.startsWith(`${INNER}/${skill}/`) || !path.endsWith(".md")) continue;
+      for (const [, number] of entry.bytes.toString("utf8").matchAll(/\bunslop (\d+)\b/g)) cited.add(number);
+    }
+    for (const number of cited) if (!unslopRules.includes(number)) problems.push(`${skill} cites unslop ${number}, but .skills/unslop/SKILL.md has no rule ${number}`);
+    if (cited.size > 0) for (const number of unslopRules) if (!cited.has(number)) problems.push(`${skill} does not cite unslop ${number}; say whether that rule carries over`);
   }
 
   // Rewrite relative links: to the mapped output path, else to GitHub at the pinned commit.
@@ -228,24 +280,38 @@ function render(lock) {
   }
 
   // The router: kstack-src/router.md plus a generated catalog of the bundled skills.
-  const router = readFileSync(join(PORT, "router.md"), "utf8").trimEnd();
   if (router.match(/^name:\s*(.*)$/m)?.[1].trim() !== "kstack") problems.push("kstack-src/router.md must have name: kstack");
   const row = ({ skill, description }) => `| \`${skill}\` | ${description.replace(/\|/g, "\\|")} |`;
   const table = (rows) => ["| Skill | What it does and when to use it |", "| --- | --- |", ...rows.map(row)].join("\n");
+  const localNote = locals.length > 0 ? ` plus ${locals.length} local ${locals.length === 1 ? "skill" : "skills"} from \`kstack-src/skills/\`` : "";
   const sections = [
     "## Bundled skills",
-    `Generated from pstack ${lock.pluginVersion}. Each lives at \`${INNER}/<skill>/SKILL.md\` next to this file.`,
+    `Generated from pstack ${lock.pluginVersion} (${skills.length} skills)${localNote}. Each lives at \`${INNER}/<skill>/SKILL.md\` next to this file.`,
     "### Workflows",
     table(catalog.filter(({ skill }) => !skill.startsWith("principle-"))),
     "### Principles",
     table(catalog.filter(({ skill }) => skill.startsWith("principle-"))),
   ];
+  if (localCatalog.length > 0) {
+    sections.push("### Local", "Written for kstack, not part of pstack. Each carries its own LICENSE.", table(localCatalog));
+  }
   files.set("SKILL.md", { bytes: Buffer.from(`${router}\n\n${sections.join("\n\n")}\n`), executable: false });
   // The menu printed for `/kstack` with no task. Every bundled skill must appear in it.
   const menu = readFileSync(join(PORT, "menu.md"), "utf8");
-  for (const { skill } of catalog) if (!menu.includes(`\`${skill}\``)) problems.push(`kstack-src/menu.md does not list ${skill}; add a row for it`);
+  for (const { skill } of [...catalog, ...localCatalog]) if (!menu.includes(`\`${skill}\``)) problems.push(`kstack-src/menu.md does not list ${skill}; add a row for it`);
   files.set("menu.md", { bytes: Buffer.from(menu), executable: false });
   files.set("agents/openai.yaml", { bytes: Buffer.from("policy:\n  allow_implicit_invocation: false\n"), executable: false });
+
+  // Links that kstack-src/config.json patches add must resolve; the gate below would skip a missing target
+  // in an upstream file as an upstream dead link.
+  for (const patch of config.patches) {
+    for (const [, href] of patch.replace.matchAll(LINK)) {
+      const target = href.replace(/[#?].*/, "");
+      if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("/")) continue;
+      const path = posix.normalize(posix.join(posix.dirname(patch.file), target)).replace(/\/$/, "");
+      if (!files.has(path) && ![...files.keys()].some((key) => key.startsWith(`${path}/`))) problems.push(`patch for ${patch.file} links to ${href}, which is not in skills/kstack`);
+    }
+  }
 
   // Every relative link in the output must land inside the output.
   for (const [to, entry] of files) {
@@ -261,18 +327,22 @@ function render(lock) {
   }
 
   files.set("LICENSE", { bytes: readFileSync(join(PSTACK, "LICENSE")), executable: false });
-  files.set("README.md", { bytes: Buffer.from(readme(lock, skills.length)), executable: false });
+  files.set("README.md", { bytes: Buffer.from(readme(lock, skills.length, locals)), executable: false });
 
-  return { files, problems, skills, wrapped, PSTACK, up };
+  return { files, problems, skills, locals, wrapped, PSTACK, up };
 }
 
-function readme(lock, count) {
+function readme(lock, count, locals) {
+  const local =
+    locals.length === 0
+      ? ""
+      : ` and ${locals.length} local ${locals.length === 1 ? "skill" : "skills"} written for kstack (${locals.map((skill) => `\`${skill}\``).join(", ")}, with ${locals.length === 1 ? "its" : "their"} own LICENSE)`;
   return `# kstack
 
 kstack is pstack, made compatible with Claude Code and Codex: an unofficial plain Agent Skills port of [pstack](${lock.repository}/tree/main/${lock.path}) by Lauren Tan (MIT).
 Generated from \`${lock.repository}\` at \`${lock.commit}\` (pstack ${lock.pluginVersion}, ${lock.date}). Do not edit this folder by hand.
 
-kstack installs as one skill. Its ${count} pstack skills live in \`${INNER}/\`, so they never collide with other skills of the same name.
+kstack installs as one skill. Its ${count} pstack skills${local} live in \`${INNER}/\`, so they never collide with other skills of the same name.
 
 - Claude Code: \`/kstack <task>\` runs poteto-mode. \`/kstack <skill> <args>\` runs one bundled skill. \`/kstack help\` asks poteto-help.
 - Codex: the same with \`$kstack\`.
@@ -330,7 +400,7 @@ if (args[0] === "--bump") {
   process.exit(0);
 }
 
-const { files, problems, skills, wrapped } = render(lock);
+const { files, problems, skills, locals, wrapped } = render(lock);
 fail(problems);
 
 if (args.includes("--check")) {
@@ -347,5 +417,5 @@ if (args.includes("--check")) {
   console.log("skills/kstack is up to date.");
 } else {
   write(files);
-  console.log(`${skills.length} skills, ${wrapped.size} with adapters, pinned at ${lock.commit.slice(0, 12)}`);
+  console.log(`${skills.length} pstack skills (${wrapped.size} with adapters) + ${locals.length} local, pinned at ${lock.commit.slice(0, 12)}`);
 }

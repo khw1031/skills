@@ -40,6 +40,7 @@ kstack은 Claude Code·Codex용 pstack(poteto) 워크플로다. Codex에서는 `
 | 스킬 | 핵심 | 사용 예 | 호출 |
 | --- | --- | --- | --- |
 | `unslop` | 글에서 AI 특유의 상투적 표현을 걷어냄 | `/kstack unslop 릴리스 노트 초안 다듬기` | 자동 |
+| `unslop-ko` | 한국어 글의 번역투·상투어·챗봇 잔재를 의미는 그대로 두고 걷어냄 | `/kstack unslop-ko 보도자료 초안 AI 티 빼기` | 자동 |
 | `technical-writing` | 문서·RFC·PR 설명을 기술 문서 기준으로 작성·검토 | `/kstack technical-writing API 마이그레이션 가이드 검토` | 자동 |
 
 ## 검증·측정

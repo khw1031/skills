@@ -1,6 +1,6 @@
 ---
 name: kstack
-description: "kstack is pstack (poteto's agent workflows) for Claude Code and Codex: one entry for 58 bundled skills (poteto-mode playbooks, architect, arena, swarm, interrogate, unslop, how, why, principles). Use when the user types /kstack or $kstack."
+description: "kstack is pstack (poteto's agent workflows) for Claude Code and Codex: one entry for 59 bundled skills (poteto-mode playbooks, architect, arena, swarm, interrogate, unslop, how, why, principles). Use when the user types /kstack or $kstack."
 disable-model-invocation: true
 license: MIT
 compatibility: Claude Code and Codex. kstack port of pstack (cursor/plugins).
@@ -57,7 +57,7 @@ Codex uses `$kstack` the same way (for example, `$kstack setup` or `$kstack aren
 
 ## Bundled skills
 
-Generated from pstack 0.15.50. Each lives at `.skills/<skill>/SKILL.md` next to this file.
+Generated from pstack 0.15.50 (58 skills) plus 1 local skill from `kstack-src/skills/`. Each lives at `.skills/<skill>/SKILL.md` next to this file.
 
 ### Workflows
 
@@ -126,3 +126,11 @@ Generated from pstack 0.15.50. Each lives at `.skills/<skill>/SKILL.md` next to 
 | `principle-subtract-before-you-add` | Apply when sequencing an addition, refactor, or rewrite. Remove dead code, redundant validators, and stub references first, then build on the simpler base. |
 | `principle-test-behavior-not-implementation` | Apply when you write, change, or keep a test. Assert what the code's users can observe, so that the test fails when that behavior breaks and keeps passing when only the internals change. |
 | `principle-type-system-discipline` | Apply when designing types, reviewing a function signature, or writing code in any statically-typed language. Make illegal states unrepresentable, brand semantic primitives, parse external data at boundaries, exhaust variants, derive from authoritative schemas. |
+
+### Local
+
+Written for kstack, not part of pstack. Each carries its own LICENSE.
+
+| Skill | What it does and when to use it |
+| --- | --- |
+| `unslop-ko` | Korean counterpart of unslop: cuts AI tells from Korean prose (translation-ese, stock phrases, chatbot residue, dashes) with a severity catalog and an over-edit guard. Use when you write Korean replies or docs, or when the user asks to make Korean text read as human-written (AI 티 빼기, 번역체 고치기) or to find AI tells in it. |
