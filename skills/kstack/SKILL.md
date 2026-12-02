@@ -25,7 +25,7 @@ Once per session, read the adapter next to this file before following any bundle
 
 Inspect the arguments after `/kstack` (Claude Code) or `$kstack` (Codex).
 
-- **Empty arguments.** Reply with a short menu and stop. Tell the user to run `setup` once, then start tasks with `/kstack <task>` (`poteto-mode`). Name the most useful workflows (`architect`, `arena`, `swarm`, `interrogate`, `unslop`, `how`, `why`, `tdd`). Mention `help` for questions. Write commands as `/kstack ...` in Claude Code and `$kstack ...` in Codex.
+- **No task.** The arguments are empty, or a word or two that names no skill and asks for nothing (`hmm`, `?`, `list`, `menu`, `뭐 있어`). Print `menu.md` next to this file as written and stop. Do not run any skill. If the user writes in a language other than Korean, translate it.
 - **Bundled skill name or alias.** Match the first word against an exact folder name in `.skills/` or one of these aliases:
   - `mode` maps to `poteto-mode`.
   - `help` maps to `poteto-help`.
@@ -51,6 +51,7 @@ Inspect the arguments after `/kstack` (Claude Code) or `$kstack` (Codex).
 | `/kstack how does auth work` | `how` |
 | `/kstack help which skill fits a perf bug?` | `poteto-help` |
 | `/kstack setup` | `setup-pstack` |
+| `/kstack` or `/kstack hmm` | the menu in `menu.md` |
 
 Codex uses `$kstack` the same way (for example, `$kstack setup` or `$kstack arena write median()`).
 

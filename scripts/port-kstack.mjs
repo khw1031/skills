@@ -241,6 +241,10 @@ function render(lock) {
     table(catalog.filter(({ skill }) => skill.startsWith("principle-"))),
   ];
   files.set("SKILL.md", { bytes: Buffer.from(`${router}\n\n${sections.join("\n\n")}\n`), executable: false });
+  // The menu printed for `/kstack` with no task. Every bundled skill must appear in it.
+  const menu = readFileSync(join(PORT, "menu.md"), "utf8");
+  for (const { skill } of catalog) if (!menu.includes(`\`${skill}\``)) problems.push(`kstack-src/menu.md does not list ${skill}; add a row for it`);
+  files.set("menu.md", { bytes: Buffer.from(menu), executable: false });
   files.set("agents/openai.yaml", { bytes: Buffer.from("policy:\n  allow_implicit_invocation: false\n"), executable: false });
 
   // Every relative link in the output must land inside the output.

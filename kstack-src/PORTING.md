@@ -130,6 +130,15 @@ upstream `scripts/generate-pstack-harness-trees.mjs`는 `pstack/`에서 단일 �
 5. **링크 경계:** 출력된 모든 `.md`의 상대 링크가 `skills/kstack/` 밖(`..` 초과)으로 벗어나지 않고 출력 내부의 실제 파일이나 디렉터리를 가리키는지 검사.
 6. **재현성(`--check`):** 디스크의 `skills/kstack/`과 생성 결과가 파일 목록·바이트·실행 비트까지 완전히 일치하는지 검사.
 
+
+### 메뉴 (menu.md)
+
+- `kstack-src/menu.md`는 `agy`가 한 번 작성해 두고 수동으로 관리하는 한국어 메뉴이며, `skills/kstack/menu.md`로 복사된다.
+- 사용자가 작업 없이 `/kstack`(Codex에서는 `$kstack`)만 입력하거나 `hmm`, `?`, `list`, `menu` 같은 단순 단어를 넣으면 라우터가 이 파일을 그대로 출력하고 어떤 스킬도 실행하지 않는다.
+- 34개 워크플로 스킬은 각각 행으로 정리되며 `핵심` 한 줄 설명, `사용 예` 명령, `호출`(`자동`: `poteto-mode`가 호출, `직접`: 사용자가 이름을 지정, 19개) 열을 갖추고 24개 원칙 표도 함께 포함한다.
+- 번들 스킬이 메뉴에 빠져 있으면 생성기가 `kstack-src/menu.md does not list <skill>` 오류로 실패하므로, 업스트림에 새 스킬이 추가되면 메뉴 행도 함께 추가해야 한다.
+- 2026-12-02 검증: Claude Code와 Codex에서 `/kstack hmm`을 실행해 121줄 메뉴 출력을 확인했으며, Codex는 명령어를 `$kstack`으로 변환해 출력했다.
+
 ## 4. 하네스 대응표
 
 아래 표는 Cursor 원문 표현을 단일 스킬 환경의 Claude Code와 Codex CLI 0.173.0으로 대응시킨 기준이다.
