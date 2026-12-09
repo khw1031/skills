@@ -1,0 +1,10 @@
+{
+  "adapter": "vanilla-extract",
+  "files": [
+    { "src": "../common/tokens.css", "dest": "src/tokens.css" },
+    { "src": "../common/index.ts", "dest": "src/index.ts" },
+    { "src": "package.json", "dest": "package.json" },
+    { "src": "Button.css.ts", "dest": "src/components/Button.css.ts" },
+    { "src": "Button.tsx", "dest": "src/components/Button.tsx" }
+  ]
+}

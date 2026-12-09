@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!--
+  wireframe.template.html — a self-contained design-guide wireframe option.
+  Copied and filled by the agent (no CLI renders it). Substitution slots: title, body
+  (each written as a double-brace token in the markup below).
+  Rules: inline CSS only, no external URLs (no http(s):// in src/href/@import/url()).
+  The wireframe is evidence attached to a design-wiki decision option.
+-->
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{title}}</title>
+  <style>
+    :root {
+      --w-fg: #1a1a1a;
+      --w-muted: #6b7280;
+      --w-line: #d4d4d8;
+      --w-bg: #ffffff;
+      --w-fill: #f4f4f5;
+      --w-accent: #2457d6;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--w-fg); background: var(--w-bg); }
+    .wf-frame { max-width: 960px; margin: 0 auto; padding: 24px; }
+    .wf-head { border-bottom: 2px solid var(--w-fg); padding-bottom: 12px; margin-bottom: 20px; }
+    .wf-head h1 { font-size: 20px; margin: 0; }
+    .wf-tag { display: inline-block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+      color: var(--w-muted); border: 1px solid var(--w-line); border-radius: 999px; padding: 2px 8px; margin-top: 8px; }
+    /* Wireframe primitives — low-fidelity, deliberately grey. */
+    .wf-box { border: 1.5px solid var(--w-line); background: var(--w-fill); border-radius: 8px; padding: 16px; margin: 12px 0; }
+    .wf-bar { height: 12px; background: var(--w-line); border-radius: 4px; margin: 6px 0; }
+    .wf-bar.short { width: 40%; } .wf-bar.mid { width: 65%; }
+    .wf-row { display: flex; gap: 12px; flex-wrap: wrap; }
+    .wf-row > .wf-box { flex: 1 1 200px; }
+    .wf-btn { display: inline-block; background: var(--w-accent); color: #fff; border-radius: 6px; padding: 8px 16px; font-size: 13px; }
+    .wf-note { color: var(--w-muted); font-size: 12px; margin-top: 24px; border-top: 1px dashed var(--w-line); padding-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wf-frame">
+    <div class="wf-head">
+      <h1>{{title}}</h1>
+      <span class="wf-tag">design-wiki wireframe option</span>
+    </div>
+    {{body}}
+    <p class="wf-note">저해상도 와이어프레임 — 방향 비교용이며 최종 시안이 아니다. 레이아웃·간격·색은 확정된 결정이 아니다.</p>
+  </div>
+</body>
+</html>

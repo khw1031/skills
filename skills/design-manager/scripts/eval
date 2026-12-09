@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# eval — offline, reproducible acceptance test for the design-manager skill.
+# No network, no package installs. Recognizes both the SoT layout and a
+# symlinked install adapter (import.meta.url + realpath). Target: < 30s, green
+# on repeat runs (operates only on temp copies; never mutates the skill tree).
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SKILL_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+CLI="$SCRIPT_DIR/design-manager.mjs"
+NODE_BIN=$(command -v node || echo /opt/homebrew/bin/node)
+EVAL_ROOT=$(mktemp -d)
+trap 'rm -rf "$EVAL_ROOT"' EXIT
+
+fails=0
+ok()   { printf '  ok   %s\n' "$1"; }
+bad()  { printf '  FAIL %s\n' "$1"; fails=$((fails+1)); }
+# expect_exit CODE LABEL -- CMD...
+expect_exit() { local want=$1 label=$2; shift 3; local got=0; "$@" >/dev/null 2>&1 || got=$?; [ "$got" = "$want" ] && ok "$label (exit $got)" || bad "$label (want $want got $got)"; }
+has()  { grep -qF -- "$2" "$1" && ok "$3" || bad "$3"; }
+hasnt(){ grep -qF -- "$2" "$1" && bad "$3 (found '$2')" || ok "$3"; }
+
+node_run() { "$NODE_BIN" "$CLI" "$@"; }
+
+# subset checker: expected JSON is a deep subset of got JSON.
+SUBSET="$EVAL_ROOT/subset.mjs"
+cat > "$SUBSET" <<'EOF'
+import fs from 'node:fs';
+const [e,g]=process.argv.slice(2).map(p=>JSON.parse(fs.readFileSync(p,'utf8')));
+function sub(a,b){ if(a&&typeof a==='object'&&!Array.isArray(a)){ if(!b||typeof b!=='object')return false; for(const k of Object.keys(a)) if(!sub(a[k],b[k]))return false; return true;} return JSON.stringify(a)===JSON.stringify(b);}
+process.exit(sub(e,g)?0:1);
+EOF
+
+section(){ printf '\n== %s ==\n' "$1"; }
+
+# ---------------------------------------------------------------------------
+section "structure + static"
+test -f "$SKILL_DIR/SKILL.md" && ok "SKILL.md present" || bad "SKILL.md present"
+for r in design-wiki-contract detection-contract library-adapters collection-procedure proposal-procedure reference-sources cognitive-constraint; do
+  test -f "$SKILL_DIR/references/$r.md" && ok "references/$r.md" || bad "references/$r.md"
+done
+# wireframe.template.html is the manual starting point proposal-procedure.md points agents to;
+# no script reads it, so keep an explicit existence check. The other templates (README /
+# wiki-index) and every scripts/lib module are exercised by the functional sections below.
+test -f "$SKILL_DIR/assets/templates/wireframe.template.html" && ok "templates/wireframe.template.html" || bad "templates/wireframe.template.html"
+# description byte budget
+DBYTES=$("$NODE_BIN" -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const m=t.match(/description: >\n([\s\S]*?)\nmetadata:/);const b=m[1].split("\n").map(l=>l.replace(/^\s+/,"")).join(" ").trim();process.stdout.write(String(Buffer.byteLength(b,"utf8")));' "$SKILL_DIR/SKILL.md")
+[ "$DBYTES" -le 1024 ] && ok "description $DBYTES bytes <= 1024" || bad "description $DBYTES bytes > 1024"
+# body line budget
+LN=$(wc -l < "$SKILL_DIR/SKILL.md" | tr -d ' ')
+[ "$LN" -le 500 ] && ok "SKILL.md $LN lines <= 500" || bad "SKILL.md $LN lines > 500"
+has "$SKILL_DIR/SKILL.md" "## 실패 명세" "failure spec present"
+has "$SKILL_DIR/SKILL.md" "## 종료 조건" "termination present"
+for w in 성공 기권 에스컬레이션; do has "$SKILL_DIR/SKILL.md" "$w" "termination: $w"; done
+has "$SKILL_DIR/SKILL.md" "operating-targets" "operating-targets declared"
+has "$SKILL_DIR/SKILL.md" "인지 제약" "cognitive-constraint gate present"
+# every subcommand appears in SKILL.md
+for c in detect wiki-init wiki-status wiki-gate ref-add wiki-propose wiki-decide wiki-view wiki-audit scaffold tokens-sync; do
+  has "$SKILL_DIR/SKILL.md" "$c" "SKILL lists $c"
+done
+# markdown bold-backtick lint across docs
+bbt=0; for f in "$SKILL_DIR"/SKILL.md "$SKILL_DIR"/references/*.md; do n=$(grep -c '\*\*`' "$f" || true); bbt=$((bbt+n)); done
+[ "$bbt" = 0 ] && ok "no bold-backtick in docs" || bad "bold-backtick count $bbt"
+# no machine-specific literals in SKILL.md
+hasnt "$SKILL_DIR/SKILL.md" "/Users" "SKILL.md has no /Users literal"
+# sibling-skill self-containment (bare hyphenated slug + routed forms)
+if grep -rniE 'design-direction|moodbox' "$SKILL_DIR/SKILL.md" "$SKILL_DIR"/references >/dev/null 2>&1; then
+  bad "no sibling-skill names"
+else ok "no sibling-skill names"; fi
+# no network / subprocess in the CLI surface
+if grep -nE 'fetch\(|https?\.request|child_process' "$CLI" "$SKILL_DIR"/scripts/lib/*.mjs >/dev/null 2>&1; then
+  bad "no network/subprocess in scripts"
+else ok "no network/subprocess in scripts"; fi
+# node unit tests for common
+"$NODE_BIN" --test "$SKILL_DIR/scripts/lib/common.test.mjs" >/dev/null 2>&1 && ok "common.test.mjs green" || bad "common.test.mjs green"
+
+# ---------------------------------------------------------------------------
+section "scaffold assets"
+for a in tailwind-v4 tailwind-v3 css-modules vanilla-extract styled css-variables-only; do
+  man="$SKILL_DIR/assets/scaffold/$a/manifest.json"
+  test -f "$man" && ok "manifest $a" || bad "manifest $a"
+done
+# components.json only in tailwind adapters
+for a in tailwind-v4 tailwind-v3; do test -f "$SKILL_DIR/assets/scaffold/$a/components.json" && ok "components.json in $a" || bad "components.json in $a"; done
+for a in css-modules vanilla-extract styled css-variables-only; do test -f "$SKILL_DIR/assets/scaffold/$a/components.json" && bad "components.json should not be in $a" || ok "no components.json in $a"; done
+# templates have no external URLs
+for t in "$SKILL_DIR"/assets/templates/*.html; do grep -qE 'https?://' "$t" && bad "external URL in $(basename "$t")" || ok "no external URL in $(basename "$t")"; done
+
+# ---------------------------------------------------------------------------
+section "detect matrix"
+for fx in empty mono-pnpm-tw4-shadcn-baseui mono-yarn-ve-existing-ui single-next-tw3-radix vite-css-modules; do
+  dir="$SKILL_DIR/scripts/fixtures/$fx"
+  out="$EVAL_ROOT/$fx.json"; code=0
+  node_run detect --target "$dir" --json > "$out" 2>/dev/null || code=$?
+  "$NODE_BIN" "$SUBSET" "$dir/expected.detect.json" "$out" && ok "detect subset $fx" || bad "detect subset $fx"
+  if [ "$fx" = empty ]; then [ "$code" = 4 ] && ok "empty abstains (4)" || bad "empty abstains (want 4 got $code)"; else [ "$code" = 0 ] && ok "$fx confident (0)" || bad "$fx confident (want 0 got $code)"; fi
+done
+expect_exit 0 "empty --allow-low-confidence" -- node_run detect --target "$SKILL_DIR/scripts/fixtures/empty" --json --allow-low-confidence
+# dry-run writes nothing; --write leaves no absolute path
+P1="$EVAL_ROOT/p_detect"; cp -R "$SKILL_DIR/scripts/fixtures/mono-pnpm-tw4-shadcn-baseui" "$P1"
+node_run detect --target "$P1" --json >/dev/null 2>&1 || true
+test ! -e "$P1/design-wiki/detection.json" && ok "detect dry-run no write" || bad "detect dry-run no write"
+node_run detect --target "$P1" --json --write >/dev/null 2>&1 || true
+test -f "$P1/design-wiki/detection.json" && ok "detect --write creates file" || bad "detect --write creates file"
+if grep -q "$EVAL_ROOT" "$P1/design-wiki/detection.json"; then bad "detection.json no absolute path"; else ok "detection.json no absolute path"; fi
+
+# ---------------------------------------------------------------------------
+section "wiki lifecycle"
+W="$EVAL_ROOT/wiki_proj"; mkdir -p "$W"
+node_run wiki-init --target "$W" >/dev/null 2>&1 || true
+test ! -e "$W/design-wiki/wiki.json" && ok "wiki-init dry-run no write" || bad "wiki-init dry-run no write"
+node_run wiki-init --target "$W" --write >/dev/null 2>&1
+test -f "$W/design-wiki/wiki.json" && ok "wiki-init --write" || bad "wiki-init --write"
+# ref-add refusal: asset with metadata-only license
+expect_exit 2 "ref-add asset+metadata-only refused" -- node_run ref-add --target "$W" --url http://example.com/x --interpretation t --license metadata-only --asset /tmp/x.png --write
+# option wireframes
+printf '<!DOCTYPE html><html><head><title>Opt A</title></head><body>a</body></html>' > "$EVAL_ROOT/a.html"
+printf '<!DOCTYPE html><html><head><title>Opt B</title></head><body>b</body></html>' > "$EVAL_ROOT/b.html"
+expect_exit 2 "propose with 1 option refused" -- node_run wiki-propose --target "$W" --topic library-form --question Q --option "a=$EVAL_ROOT/a.html" --write
+node_run wiki-propose --target "$W" --topic library-form --question "Where?" --option "a=$EVAL_ROOT/a.html" --option "b=$EVAL_ROOT/b.html" --write >/dev/null 2>&1
+DID=$(ls "$W/design-wiki/decisions" | head -1)
+[ -n "$DID" ] && ok "propose created decision $DID" || bad "propose created decision"
+expect_exit 0 "gate before decide (no constraint)" -- node_run wiki-gate --target "$W" --topic library-form
+expect_exit 2 "decide without reason refused" -- node_run wiki-decide --target "$W" --decision "$DID" --chosen a --actor human:tester --write
+expect_exit 2 "decide non-human actor refused" -- node_run wiki-decide --target "$W" --decision "$DID" --chosen a --reason r --actor agent:x --write
+node_run wiki-decide --target "$W" --decision "$DID" --chosen a --reason "workspace fits" --actor human:tester --write >/dev/null 2>&1
+README="$W/design-wiki/decisions/$DID/README.md"
+test -f "$README" && ok "decide rendered README" || bad "decide rendered README"
+has "$README" "workspace fits" "README has reason"
+has "$README" "Where?" "README has question"
+DJSON="$W/design-wiki/decisions/$DID/decision.json"
+grep -q '"status": *"decided"' "$DJSON" && ok "status decided" || bad "status decided"
+grep -qE '"recordSha256": *"[0-9a-f]{64}"' "$DJSON" && ok "recordSha256 set (64 hex)" || bad "recordSha256 set"
+expect_exit 3 "gate after decide (constraint)" -- node_run wiki-gate --target "$W" --topic library-form
+expect_exit 3 "propose same topic w/o supersedes" -- node_run wiki-propose --target "$W" --topic library-form --question Q2 --option "a=$EVAL_ROOT/a.html" --option "b=$EVAL_ROOT/b.html" --write
+expect_exit 0 "audit clean" -- node_run wiki-audit --target "$W"
+# tamper detection
+cp "$DJSON" "$EVAL_ROOT/dj.bak"
+"$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.reason="tampered";fs.writeFileSync(p,JSON.stringify(j,null,2));' "$DJSON"
+expect_exit 2 "audit detects tampered reason" -- node_run wiki-audit --target "$W"
+cp "$EVAL_ROOT/dj.bak" "$DJSON"
+# no absolute path leaked into wiki artifacts
+if grep -rq "$EVAL_ROOT" "$W/design-wiki"; then bad "abs path leaked into design-wiki"; else ok "design-wiki has no absolute path"; fi
+
+# ---------------------------------------------------------------------------
+section "view escaping"
+node_run wiki-view --target "$W" >/dev/null 2>&1 && ok "view dry-run exit 0" || bad "view dry-run exit 0"
+test ! -e "$W/design-wiki/index.html" && ok "view dry-run no write" || bad "view dry-run no write"
+# inject a hostile reason then render
+"$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.reason="<script>alert(1)</script>";fs.writeFileSync(p,JSON.stringify(j,null,2));' "$DJSON"
+node_run wiki-view --target "$W" --write >/dev/null 2>&1
+IDX="$W/design-wiki/index.html"
+test -f "$IDX" && ok "view --write creates index.html" || bad "view --write creates index.html"
+grep -qE 'https?://|file://' "$IDX" && bad "index.html has abs/scheme URL" || ok "index.html relative links only"
+grep -qF '&lt;script&gt;' "$IDX" && ok "hostile reason escaped" || bad "hostile reason escaped"
+grep -qF '<script>alert' "$IDX" && bad "literal <script> present" || ok "no literal <script>alert"
+cp "$EVAL_ROOT/dj.bak" "$DJSON"
+
+# ---------------------------------------------------------------------------
+section "two rounds + compare page"
+R="$EVAL_ROOT/rounds"; mkdir -p "$R"
+node_run wiki-init --target "$R" --write >/dev/null 2>&1
+for o in a b c d e f; do printf '<!DOCTYPE html><html><head><title>wide %s</title></head><body>%s</body></html>' "$o" "$o" > "$EVAL_ROOT/w-$o.html"; done
+for o in a b c; do printf '<!DOCTYPE html><html><head><title>narrow %s</title></head><body>%s</body></html>' "$o" "$o" > "$EVAL_ROOT/n-$o.html"; done
+WIDE_OPTS=(); for o in a b c d e f; do WIDE_OPTS+=(--option "$o=$EVAL_ROOT/w-$o.html"); done
+NARROW_OPTS=(); for o in a b c; do NARROW_OPTS+=(--option "$o=$EVAL_ROOT/n-$o.html"); done
+expect_exit 2 "option id not kebab refused" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --option "../x=$EVAL_ROOT/w-a.html" --option "b=$EVAL_ROOT/w-b.html" --write
+expect_exit 2 "duplicate option id refused" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --option "a=$EVAL_ROOT/w-a.html" --option "a=$EVAL_ROOT/w-b.html" --write
+node_run wiki-propose --target "$R" --topic layout-shell --question "wide?" "${WIDE_OPTS[@]}" --write >/dev/null 2>&1 && ok "wide round with 6 options (a..f) proposed" || bad "wide round with 6 options proposed"
+WID=$(ls "$R/design-wiki/decisions" | head -1)
+[ "$("$NODE_BIN" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).options.length)' "$R/design-wiki/decisions/$WID/decision.json")" = 6 ] && ok "wide record keeps 6 options" || bad "wide record keeps 6 options"
+expect_exit 0 "gate open after wide round" -- node_run wiki-gate --target "$R" --topic layout-shell
+expect_exit 1 "--narrows without --picked" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --narrows "$WID" "${NARROW_OPTS[@]}" --write
+expect_exit 1 "--picked without --narrows" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --picked a "${NARROW_OPTS[@]}" --write
+expect_exit 2 "--narrows unknown id" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --narrows 999-nope --picked a "${NARROW_OPTS[@]}" --write
+expect_exit 2 "--picked not in wide round" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --narrows "$WID" --picked z "${NARROW_OPTS[@]}" --write
+expect_exit 2 "--narrows across topics" -- node_run wiki-propose --target "$R" --topic type-scale --question q --narrows "$WID" --picked a "${NARROW_OPTS[@]}" --write
+node_run wiki-propose --target "$R" --topic layout-shell --question "narrow?" --narrows "$WID" --picked a --picked c --narrow-note "a layout + c tone" "${NARROW_OPTS[@]}" --write >/dev/null 2>&1 && ok "narrow round proposed" || bad "narrow round proposed"
+NID=$(ls "$R/design-wiki/decisions" | sed -n 2p)
+NJSON="$R/design-wiki/decisions/$NID/decision.json"
+"$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(j.narrows&&j.narrows.decision===process.argv[2]&&j.narrows.picked.join()==="a,c"&&j.narrows.note==="a layout + c tone"&&j.provenance.references.includes(process.argv[2])?0:1)' "$NJSON" "$WID" && ok "narrows records wide id, picks, note, provenance" || bad "narrows records wide id, picks, note, provenance"
+expect_exit 0 "gate still open between rounds" -- node_run wiki-gate --target "$R" --topic layout-shell
+expect_exit 2 "decide of a narrowed wide round refused" -- node_run wiki-decide --target "$R" --decision "$WID" --chosen a --reason r --actor human:tester --write
+node_run wiki-decide --target "$R" --decision "$NID" --chosen b --reason "calmer rhythm" --actor human:tester --write >/dev/null 2>&1 && ok "narrow round decided" || bad "narrow round decided"
+expect_exit 3 "gate closed after narrow decide" -- node_run wiki-gate --target "$R" --topic layout-shell
+expect_exit 2 "--narrows of a decided record refused" -- node_run wiki-propose --target "$R" --topic layout-shell --question q --supersedes "$NID" --narrows "$NID" --picked a "${NARROW_OPTS[@]}" --write
+expect_exit 0 "audit clean with narrows field" -- node_run wiki-audit --target "$R"
+has "$R/design-wiki/decisions/$NID/README.md" "${WID}에서 a, c 선택" "README links the wide round"
+# compare pages: derived by wiki-view --write only
+node_run wiki-view --target "$R" >/dev/null 2>&1
+test ! -e "$R/design-wiki/decisions/$WID/compare.html" && ok "view dry-run writes no compare page" || bad "view dry-run writes no compare page"
+node_run wiki-view --target "$R" --write >/dev/null 2>&1
+WC="$R/design-wiki/decisions/$WID/compare.html"; NC="$R/design-wiki/decisions/$NID/compare.html"
+test -f "$WC" && test -f "$NC" && ok "compare page per decision" || bad "compare page per decision"
+[ "$(grep -o '<iframe ' "$WC" | wc -l | tr -d ' ')" = 6 ] && ok "wide compare shows all 6 options" || bad "wide compare shows all 6 options"
+[ "$(grep -o '<iframe ' "$NC" | wc -l | tr -d ' ')" = 3 ] && ok "narrow compare shows all 3 options" || bad "narrow compare shows all 3 options"
+[ "$(grep -o 'class="card picked"' "$WC" | wc -l | tr -d ' ')" = 2 ] && ok "wide compare marks the 2 picks" || bad "wide compare marks the 2 picks"
+has "$NC" 'class="card chosen"' "narrow compare marks chosen"
+has "$WC" 'sandbox=""' "compare iframes sandboxed"
+has "$WC" 'src="options/a.html"' "compare iframe src relative"
+has "$R/design-wiki/index.html" "decisions/$NID/compare.html" "index links compare page"
+if grep -qE 'https?://|file://' "$WC" "$NC"; then bad "compare page has scheme URL"; else ok "compare pages relative links only"; fi
+# re-deciding a decided topic through both rounds: --supersedes on both, old record superseded on decide
+W2_OPTS=(); for o in a b c d; do W2_OPTS+=(--option "$o=$EVAL_ROOT/w-$o.html"); done
+node_run wiki-propose --target "$R" --topic layout-shell --question "wide again?" --supersedes "$NID" "${W2_OPTS[@]}" --write >/dev/null 2>&1 && ok "superseding wide round proposed" || bad "superseding wide round proposed"
+W2=$(ls "$R/design-wiki/decisions" | sed -n 3p)
+expect_exit 3 "gate still holds old decision between superseding rounds" -- node_run wiki-gate --target "$R" --topic layout-shell
+node_run wiki-propose --target "$R" --topic layout-shell --question "narrow again?" --supersedes "$NID" --narrows "$W2" --picked d "${NARROW_OPTS[@]}" --write >/dev/null 2>&1 && ok "superseding narrow round proposed" || bad "superseding narrow round proposed"
+N2=$(ls "$R/design-wiki/decisions" | sed -n 4p)
+node_run wiki-decide --target "$R" --decision "$N2" --chosen a --reason "new brand" --actor human:tester --write >/dev/null 2>&1 && ok "superseding narrow round decided" || bad "superseding narrow round decided"
+grep -q '"status": *"superseded"' "$NJSON" && ok "old decision superseded by narrow round" || bad "old decision superseded by narrow round"
+expect_exit 0 "audit clean after superseding rounds" -- node_run wiki-audit --target "$R"
+if grep -rq "$EVAL_ROOT" "$R/design-wiki"; then bad "abs path leaked (rounds)"; else ok "no absolute path (rounds)"; fi
+
+# ---------------------------------------------------------------------------
+section "scaffold + tokens"
+S="$EVAL_ROOT/scaf_mono"; cp -R "$SKILL_DIR/scripts/fixtures/mono-pnpm-tw4-shadcn-baseui" "$S"
+node_run scaffold --target "$S" >/dev/null 2>&1 || true
+test ! -e "$S/packages/ui/package.json" && ok "scaffold dry-run no write" || bad "scaffold dry-run no write"
+node_run scaffold --target "$S" --write >/dev/null 2>&1 || true
+test -f "$S/packages/ui/package.json" && ok "scaffold --write creates package" || bad "scaffold --write creates package"
+test -f "$S/packages/ui/components.json" && ok "tailwind scaffold has components.json" || bad "tailwind scaffold components.json"
+expect_exit 2 "scaffold overwrite w/o --force" -- node_run scaffold --target "$S" --write
+# gate conflict: a decided library-form=in-app-module blocks --form workspace-package.
+# The decided value is carried in the chosen option's <title> (scaffold reads the
+# enum token from the chosen option's title/summary).
+printf '<!DOCTYPE html><html><head><title>in-app-module</title></head><body>x</body></html>' > "$EVAL_ROOT/form-inapp.html"
+printf '<!DOCTYPE html><html><head><title>workspace-package</title></head><body>x</body></html>' > "$EVAL_ROOT/form-ws.html"
+G="$EVAL_ROOT/scaf_gate"; cp -R "$SKILL_DIR/scripts/fixtures/vite-css-modules" "$G"
+node_run wiki-init --target "$G" --write >/dev/null 2>&1
+node_run wiki-propose --target "$G" --topic library-form --question "form?" --option "a=$EVAL_ROOT/form-inapp.html" --option "b=$EVAL_ROOT/form-ws.html" --write >/dev/null 2>&1 || true
+GDID=$(ls "$G/design-wiki/decisions" | head -1)
+node_run wiki-decide --target "$G" --decision "$GDID" --chosen a --reason "in-app fits" --actor human:tester --write >/dev/null 2>&1 || true
+expect_exit 3 "scaffold conflicts with decided form" -- node_run scaffold --target "$G" --form workspace-package
+# tokens-sync
+mkdir -p "$S/design-wiki"; cp "$SKILL_DIR/scripts/fixtures/tokens.json" "$S/design-wiki/tokens.json"
+node_run tokens-sync --target "$S" --write >/dev/null 2>&1 || true
+if grep -rqF -- '--ds-color-action: #2457d6' "$S"; then ok "tokens-sync emits --ds-color-action"; else bad "tokens-sync emits --ds-color-action"; fi
+if grep -rqF -- '@theme' "$S"; then ok "tailwind-v4 tokens hook @theme"; else bad "tailwind-v4 tokens hook @theme"; fi
+# v4 @theme keys must use tailwind namespaces (fixture has a `space` group -> --spacing-*, never a bare --space- key)
+V4THEME="$S/packages/ui/src/theme.css"
+if grep -qE '^[[:space:]]*--spacing-' "$V4THEME"; then ok "tailwind-v4 theme namespaces spacing (--spacing-)"; else bad "tailwind-v4 theme namespaces spacing (--spacing-)"; fi
+if grep -qE '^[[:space:]]*--space-' "$V4THEME"; then bad "tailwind-v4 theme bare --space- key"; else ok "tailwind-v4 theme no bare --space- key"; fi
+
+# ---------------------------------------------------------------------------
+section "layout invariance"
+# (a) invoked from / via absolute path
+( cd / && "$NODE_BIN" "$CLI" --help >/dev/null 2>&1 ) && ok "abs-path invoke from /" || bad "abs-path invoke from /"
+# (b) symlinked install adapter resolves bundled assets
+LNK="$EVAL_ROOT/home/.claude/skills/design-manager"; mkdir -p "$(dirname "$LNK")"; ln -s "$SKILL_DIR" "$LNK"
+LS="$EVAL_ROOT/lnk_proj"; mkdir -p "$LS"
+( "$NODE_BIN" "$LNK/scripts/design-manager.mjs" wiki-init --target "$LS" --write >/dev/null 2>&1 ) && ok "symlinked CLI runs" || bad "symlinked CLI runs"
+node_run wiki-propose --target "$LS" --topic x --question q --option "a=$EVAL_ROOT/a.html" --option "b=$EVAL_ROOT/b.html" --write >/dev/null 2>&1 || true
+"$NODE_BIN" "$LNK/scripts/design-manager.mjs" wiki-view --target "$LS" --write >/dev/null 2>&1 && ok "symlinked view resolves template asset" || bad "symlinked view resolves template asset"
+# (c) relative --target from a different cwd
+RP="$EVAL_ROOT/rel_proj"; mkdir -p "$RP"
+( cd "$EVAL_ROOT" && "$NODE_BIN" "$CLI" wiki-init --target rel_proj --write >/dev/null 2>&1 ) && test -f "$RP/design-wiki/wiki.json" && ok "relative --target from other cwd" || bad "relative --target from other cwd"
+# unknown subcommand -> usage exit 1
+expect_exit 1 "unknown subcommand -> 1" -- node_run bogus-subcommand
+
+# ---------------------------------------------------------------------------
+printf '\n'
+if [ "$fails" -eq 0 ]; then printf 'ALL PASS\n'; exit 0; else printf '%d FAILURE(S)\n' "$fails"; exit 1; fi

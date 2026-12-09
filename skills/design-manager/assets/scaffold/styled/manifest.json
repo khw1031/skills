@@ -1,0 +1,9 @@
+{
+  "adapter": "styled",
+  "files": [
+    { "src": "../common/tokens.css", "dest": "src/tokens.css" },
+    { "src": "../common/index.ts", "dest": "src/index.ts" },
+    { "src": "package.json", "dest": "package.json" },
+    { "src": "Button.tsx", "dest": "src/components/Button.tsx" }
+  ]
+}

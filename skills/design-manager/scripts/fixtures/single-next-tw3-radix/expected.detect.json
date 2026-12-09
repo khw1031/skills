@@ -1,0 +1,7 @@
+{
+  "monorepo": { "isMonorepo": false },
+  "framework": { "name": "next" },
+  "css": { "primary": "tailwind", "tailwind": { "present": true, "major": 3 } },
+  "uiLibrary": { "shadcn": { "present": true, "primitives": "radix" } },
+  "recommendation": { "libraryForm": "in-app-module", "styleAdapter": "tailwind-v3" }
+}

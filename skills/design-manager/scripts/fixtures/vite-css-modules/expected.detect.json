@@ -1,0 +1,6 @@
+{
+  "monorepo": { "isMonorepo": false },
+  "framework": { "name": "vite-react" },
+  "css": { "primary": "css-modules", "tailwind": { "present": false } },
+  "recommendation": { "libraryForm": "in-app-module", "styleAdapter": "css-modules" }
+}

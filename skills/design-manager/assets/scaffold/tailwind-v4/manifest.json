@@ -1,0 +1,11 @@
+{
+  "adapter": "tailwind-v4",
+  "files": [
+    { "src": "../common/tokens.css", "dest": "src/tokens.css" },
+    { "src": "../common/index.ts", "dest": "src/index.ts" },
+    { "src": "package.json", "dest": "package.json" },
+    { "src": "theme.css", "dest": "src/theme.css" },
+    { "src": "components.json", "dest": "components.json" },
+    { "src": "Button.tsx", "dest": "src/components/Button.tsx" }
+  ]
+}

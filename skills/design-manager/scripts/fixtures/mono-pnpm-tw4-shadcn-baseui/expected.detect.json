@@ -1,0 +1,7 @@
+{
+  "packageManager": "pnpm",
+  "monorepo": { "isMonorepo": true, "tool": "pnpm-workspaces", "orchestrator": "turbo" },
+  "css": { "primary": "tailwind", "tailwind": { "present": true, "major": 4 } },
+  "uiLibrary": { "shadcn": { "present": true, "primitives": "base-ui" } },
+  "recommendation": { "libraryForm": "workspace-package", "styleAdapter": "tailwind-v4" }
+}

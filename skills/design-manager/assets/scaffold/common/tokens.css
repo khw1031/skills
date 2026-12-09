@@ -1,0 +1,39 @@
+/* Materialized from design-wiki/tokens.json (DTCG). Do not hand-edit values here;
+   edit tokens.json and re-run `design-manager.mjs tokens-sync`. */
+:root {
+  /* color */
+  --ds-color-action: #2457d6;
+  --ds-color-action-hover: #1d47b0;
+  --ds-color-action-active: #17398c;
+  --ds-color-action-fg: #ffffff;
+  --ds-color-fg: #0f172a;
+  --ds-color-muted: #64748b;
+  --ds-color-bg: #ffffff;
+  --ds-color-surface: #f8fafc;
+  --ds-color-border: #e2e8f0;
+  --ds-color-focus: #93b4ff;
+
+  /* radius */
+  --ds-radius-sm: 4px;
+  --ds-radius-md: 8px;
+  --ds-radius-lg: 12px;
+
+  /* space */
+  --ds-space-1: 4px;
+  --ds-space-2: 8px;
+  --ds-space-3: 12px;
+  --ds-space-4: 16px;
+  --ds-space-5: 24px;
+
+  /* typography */
+  --ds-font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ds-text-sm: 14px;
+  --ds-text-md: 16px;
+  --ds-text-lg: 18px;
+  --ds-weight-medium: 500;
+  --ds-weight-semibold: 600;
+
+  /* elevation */
+  --ds-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --ds-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.12);
+}

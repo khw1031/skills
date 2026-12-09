@@ -1,0 +1,14 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+/* Bridge --ds-* tokens into Tailwind v4 theme so `bg-action`, `rounded-md`,
+   etc. resolve to design-system values. tokens.css remains the single source. */
+@theme {
+  --color-action: var(--ds-color-action);
+  --color-action-hover: var(--ds-color-action-hover);
+  --color-action-fg: var(--ds-color-action-fg);
+  --color-fg: var(--ds-color-fg);
+  --color-surface: var(--ds-color-surface);
+  --radius-md: var(--ds-radius-md);
+  --font-sans: var(--ds-font-sans);
+}

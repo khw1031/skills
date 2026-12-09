@@ -1,0 +1,7 @@
+{
+  "packageManager": "yarn",
+  "monorepo": { "isMonorepo": true, "tool": "yarn-workspaces" },
+  "css": { "primary": "vanilla-extract" },
+  "uiLibrary": { "existingDesignSystemPackage": { "path": "packages/ui" } },
+  "recommendation": { "libraryForm": "extend-existing", "styleAdapter": "vanilla-extract" }
+}

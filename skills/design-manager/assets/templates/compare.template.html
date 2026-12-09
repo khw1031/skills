@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+  compare.template.html — side-by-side view of every option of one decision.
+  Rendered by `design-manager wiki-view` to design-wiki/decisions/<id>/compare.html.
+  Substitution slots (each a double-brace token in the markup below): title, body.
+  The body slot receives the header + option cards built by view.mjs, which must
+  HTML-escape all user-supplied text and emit relative links only.
+  Each wireframe renders in a sandboxed iframe at a fixed desktop width and is
+  scaled down with CSS, so narrow cards never trip the wireframe's mobile layout.
+  Rules: inline CSS only, no external URLs, relative links only.
+-->
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{title}}</title>
+  <style>
+    :root {
+      --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --bg: #fafafa; --card: #ffffff;
+      --decided: #15803d; --picked: #2457d6;
+      --render-w: 1280px; --render-h: 800px; --scale: .34;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--fg); background: var(--bg); line-height: 1.5; }
+    .wrap { padding: 24px; }
+    .back { font-size: 13px; color: var(--muted); text-decoration: none; }
+    h1 { font-size: 20px; margin: 6px 0 2px; }
+    .meta { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+    .question { font-size: 15px; margin: 8px 0 18px; }
+    .grid { display: grid; gap: 18px;
+      grid-template-columns: repeat(auto-fill, calc(var(--render-w) * var(--scale))); }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .card.chosen { border: 2px solid var(--decided); }
+    .card.picked { border: 2px solid var(--picked); }
+    .card header { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+    .card .id { font-weight: 700; text-transform: uppercase; }
+    .card .name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card .mark { font-size: 11px; font-weight: 600; }
+    .card.chosen .mark { color: var(--decided); }
+    .card.picked .mark { color: var(--picked); }
+    .card .open { font-size: 12px; color: var(--muted); }
+    .frame { width: calc(var(--render-w) * var(--scale)); height: calc(var(--render-h) * var(--scale)); overflow: hidden; }
+    .frame iframe { width: var(--render-w); height: var(--render-h); border: 0; background: #fff;
+      transform: scale(var(--scale)); transform-origin: 0 0; pointer-events: none; }
+    .empty { color: var(--muted); font-style: italic; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    {{body}}
+  </div>
+</body>
+</html>

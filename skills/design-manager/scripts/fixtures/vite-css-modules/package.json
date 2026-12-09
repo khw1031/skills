@@ -1,0 +1,13 @@
+{
+  "name": "vite-css-modules-app",
+  "private": true,
+  "packageManager": "npm@10.8.0",
+  "dependencies": {
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0",
+    "@vitejs/plugin-react": "^4.3.0"
+  }
+}

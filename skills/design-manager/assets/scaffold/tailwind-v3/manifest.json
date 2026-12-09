@@ -1,0 +1,12 @@
+{
+  "adapter": "tailwind-v3",
+  "files": [
+    { "src": "../common/tokens.css", "dest": "src/tokens.css" },
+    { "src": "../common/index.ts", "dest": "src/index.ts" },
+    { "src": "package.json", "dest": "package.json" },
+    { "src": "globals.css", "dest": "src/globals.css" },
+    { "src": "tailwind.tokens.cjs", "dest": "tailwind.tokens.cjs" },
+    { "src": "components.json", "dest": "components.json" },
+    { "src": "Button.tsx", "dest": "src/components/Button.tsx" }
+  ]
+}
