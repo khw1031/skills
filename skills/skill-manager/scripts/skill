@@ -1,0 +1,19 @@
+#!/bin/sh
+# Print the current procedure for one skill operation, straight from references/.
+# Usage: scripts/skill prompt <create|create-cli|update|update-external|review|test|disable|delete>
+#        scripts/skill guide <part of an authoring-standards.md "## " heading>
+ref="$(cd "$(dirname "$0")/.." && pwd)/references"
+usage() { echo "usage: scripts/skill prompt create|create-cli|update|update-external|review|test|disable|delete" >&2; echo "       scripts/skill guide <heading text>" >&2; exit 2; }
+section() { # $1 file, $2 heading match (exact title, or substring when $3=sub)
+  awk -v want="$2" -v sub_="$3" '/^[ \t]*(```|~~~)/ { fence = !fence }
+    !fence && /^## / { t = substr($0, 4); on = (sub_ ? index(t, want) > 0 : t == want) && !done; if (!on && seen) done = 1; if (on) seen = 1 }
+    on { print } END { exit seen ? 0 : 1 }' "$1"; }
+case "$1 $2" in
+  "prompt create") s=Create ;; "prompt update") s=Modify ;; "prompt update-external") s="Update an external skill" ;;
+  "prompt review") s=Review ;; "prompt test") s=Test ;; "prompt delete") s=Delete ;;
+  "prompt create-cli") s="Create a CLI wrapper skill" ;; "prompt disable") s=Disable ;;
+  guide\ ?*) section "$ref/authoring-standards.md" "$2" sub || { echo "no heading matching: $2" >&2; exit 2; }; echo "[skill] end of guide $2"; exit 0 ;;
+  *) usage ;;
+esac
+section "$ref/lifecycle.md" "$s" || { echo "section not found: $s" >&2; exit 1; }
+echo "[skill] end of prompt $2"

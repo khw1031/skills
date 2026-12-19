@@ -33,6 +33,8 @@ skills/
 
 Each skill lives in its own directory under `skills/`. The directory name should match the `name` in its frontmatter.
 
+Check a skill with `skills/skill-manager/scripts/validate-skill skills/<name>`. `skills/skill-manager/scripts/eval` tests skill-manager itself; add `--sweep` to validate every skill under `skills/` as well.
+
 ## kstack (pstack for Claude Code and Codex)
 
 `skills/kstack/` is kstack: a generated, unofficial port of [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (MIT) for Claude Code and Codex. It installs as one skill; its 59 bundled skills (58 from pstack plus `unslop-ko`, a local Korean counterpart of `unslop`) live inside it in `.skills/`, so their names never collide with other skills. Do not edit it by hand.

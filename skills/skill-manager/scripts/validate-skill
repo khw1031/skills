@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""Validate an agent skill package (layout-aware, stdlib-only)."""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import glob
+import os
+import re
+import sys
+import unicodedata
+from datetime import date
+from pathlib import Path
+from urllib.parse import unquote
+
+
+NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# Claude runtime reserved words: claude.ai uploads and the Skills API reject a name containing them.
+RESERVED_NAME_WORDS = ("anthropic", "claude")
+# Agent Skills open-standard fields. Spec-only upload paths reject any other top-level key.
+SPEC_FRONTMATTER_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+LINK_RE = re.compile(r"\]\((?P<path>(?:references|scripts|agents)/[^)#]+)\)")
+
+# Portability lint: repo-path tokens a skill body must not depend on unconditionally.
+REPO_PATH_TOKEN_RE = re.compile(
+    r"(?<![\w/.-])("
+    r"(?:\.agents|\.claude|\.codex)/[\w.{}*/-]*"
+    r"|AGENTS\.md|CLAUDE\.md"
+    r")"
+)
+# A line counts as conditional/optional/boundary usage if it carries one of these markers.
+CONDITIONAL_MARKERS_EN = ("if present", "unless", "do not", "must not", "optional")
+# Functional, not prose: the Korean markers lint skills written in Korean. Keep them.
+CONDITIONAL_MARKERS_KO = ("있으면", "없어도", "않는다", "금지", "선택적", "이 repo")
+
+# Self-containment lint: prose must not name a sibling skill. Fenced code is exempt —
+# a command example like `validate-skill ../other-skill` is an invocation, not a routing
+# dependency, and stripping fences is what keeps such examples legal.
+# Fences may be indented (inside list items) and use ``` or ~~~; the closing fence repeats the opener.
+FENCED_CODE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.S | re.M)
+# Characters that continue a path around a matched skill name (stops at link/code/quote delimiters).
+PATH_CHAR_RE = re.compile(r"[^\s()\[\]`<>\"'|,;]")
+
+# Structure lint (T1/T2/T3). The rules mirror the read-only TOC survey used for
+# before/after measurement, so lint counts and survey counts agree.
+# Past ~100 lines a reference is often previewed partially; a TOC shows its full scope up front.
+TOC_MIN_LINES = 100
+# The TOC must sit where a partial (head) read still sees it.
+TOC_WINDOW_LINES = 60
+# ~5,000 tokens: after compaction only the first 5,000 tokens of SKILL.md are re-attached.
+BODY_CHAR_BUDGET = 15_000
+# English and Korean TOC headings found across installed skills.
+TOC_HEADING_RE = re.compile(r"^#{1,4}\s*(contents|table of contents|toc|목차|차례)\b", re.I | re.M)
+# An untitled TOC is a list of in-page anchor links.
+TOC_ANCHOR_ITEM_RE = re.compile(r"^\s*[-*\d.]+\s*\[[^\]]+\]\(#", re.M)
+# Fewer anchor links than this are ordinary cross-references, not a TOC.
+TOC_ANCHOR_ITEM_MIN = 3
+# Repo, provenance and harness-instruction files are read by humans or harnesses, not loaded as references.
+REFERENCE_SKIP_NAME_RE = re.compile(r"^(README|LICENSE|SOURCE|UPSTREAM|AGENTS|CLAUDE|CHANGELOG|META)\b", re.I)
+# Output templates, assets, eval fixtures, history and tool/VCS dirs hold data, not references to read.
+REFERENCE_SKIP_DIRS = frozenset({"assets", "templates", "evals", "history", "node_modules", "learnings", ".git", ".venv"})
+# Pointers to a markdown file: a link (optionally with #anchor) or a backticked path.
+MD_LINK_RE = re.compile(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)")
+MD_CODE_PATH_RE = re.compile(r"`([\w./-]+\.md)`")
+FRONTMATTER_BODY_RE = re.compile(r"^---\n.*?\n---\n?(.*)$", re.S)
+# TOC content check: anchor items under a TOC heading, ATX headings for slugs.
+# github_slug and the heading scan match scripts/add-toc, so its blocks always resolve.
+TOC_ITEM_ANCHOR_RE = re.compile(r"^\s*[-*\d.]+\s*\[[^\]]*\]\(#([^)\s]*)\)")
+TOC_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\S")
+ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+CLOSING_HASHES_RE = re.compile(r"(?:^|[ \t]+)#+$")
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+LINK_TEXT_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# Codex's built-in skill-creator accepts "useful search terms" in place of a contents section.
+SEARCH_TERMS_RE = re.compile(r"^\s*(?:\*\*)?(search terms|keywords|검색어)(?:\*\*)?\s*:", re.I | re.M)
+
+# Provider facts (references/authoring-standards.md "Provider facts"; change both together).
+# Claude Code cuts one skill's description + when_to_use at this many chars in its listing.
+CLAUDE_ENTRY_CHAR_CAP = 1_536
+# Codex lists skills in about 2% of the window, 8,000 chars when the window is unknown.
+CODEX_LISTING_CHAR_BUDGET = 8_000
+# The provider table is re-checked against the docs at least this often.
+PROVIDER_FACTS_MAX_AGE_DAYS = 60
+PROVIDER_DATE_RE = re.compile(r"^확인 날짜:\s*(\d{4}-\d{2}-\d{2})\s*$", re.M)
+STANDARDS_FILE = Path(__file__).resolve().parent.parent / "references" / "authoring-standards.md"
+
+# Description front-loading: a trigger clause somewhere, no "This skill" opener.
+TRIGGER_CLAUSE_RE = re.compile(
+    r"\b(?:use|used|loads?)\b[^.]{0,40}?\b(?:when|whenever|for|to|after|before|if|on)\b|\bwhen (?:the )?user\b"
+    r"|\btrigger|트리거|할 때|때 사용|때 쓴다|때 쓰|요청하면|요청할 때|말하면|경우",
+    re.I,
+)
+FILLER_OPENER_RE = re.compile(r"^(?:this|the|a|an) skill\b|^skill (?:for|to|that)\b|^이 스킬", re.I)
+SENTENCE_END_RE = re.compile(r"(?<=[.!?。])\s|(?<=다\.)")
+
+# Claude Code-only body syntax (expanded by Claude Code; literal text elsewhere).
+CLAUDE_ONLY_SUBST_RE = re.compile(r"\$ARGUMENTS\b|\$\{CLAUDE_[A-Z_]+\}")
+CLAUDE_ONLY_INJECT_RE = re.compile(r"(?<![\w`])!`[^`\n]+`")
+
+# Installer-managed locations: the runtime owns these files.
+INSTALLER_MANAGED = ((".codex", "skills", ".system"), (".claude", "plugins"))
+# Plugin manifests that register a sibling skills/ directory.
+PLUGIN_MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
+
+# CLI wrapper (stub) checks, for metadata.skill-stub or --stub.
+# The stub guide measured shipped stubs at 610 B-3,797 B ("1-4KB짜리 스텁"); 4 KB is the top of
+# that range. A stub past it is carrying the tool's manual, which goes stale with the tool.
+STUB_MAX_BYTES = 4_096
+# A help call in code (inline or fenced): `tool help <command>`, `tool --help`.
+STUB_HELP_RE = re.compile(r"^\s*[\w./~-]+ (?:help|--help|-h)\b", re.M)
+INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+STUB_GUARDS = (
+    ("absolute path", re.compile(r"(?<![\w.~/:$}])(?:~|\$HOME|\$\{HOME\})?/[\w.-]+/[\w./-]*"),
+     "wrong executable: name the absolute path to run when the command on PATH is missing or another program"),
+    ("shell missing or blocked", re.compile(r"no shell|without a shell|shell (?:tool )?is (?:not available|unavailable|missing)"
+                                            r"|blocked|denied|sandbox|셸|막히|막혀", re.I),
+     "no shell or a blocked command: say to stop and tell the user instead of guessing the output"),
+    ("tool missing or old", re.compile(r"not installed|not found|command not found|unknown command|too old|older"
+                                       r"|outdated|update|upgrade|설치|버전|업데이트", re.I),
+     "tool missing or an old version: say how to install or update, and not to invent commands"),
+    ("end-of-guide check", re.compile(r"end of guide", re.I),
+     "output cut short: check the guide's `end of guide` last line, else save the output to a file and read it in parts"),
+)
+
+
+# A markdown table row enumerates identifiers (schema fields, option names), not routing.
+TABLE_ROW_RE = re.compile(r"[ \t]*\|")
+
+
+def sibling_skill_names(skill_dir: Path) -> list[str]:
+    parent = skill_dir.parent
+    if not parent.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in parent.iterdir()
+        if entry.is_dir() and entry.name != skill_dir.name and (entry / "SKILL.md").exists()
+    )
+
+
+def cross_skill_reference_forms(name: str) -> list[tuple[str, re.Pattern[str]]]:
+    escaped = re.escape(name)
+    forms = [
+        ("backtick", re.compile(r"`" + escaped + r"`")),
+        ("parenthesized", re.compile(r"\(" + escaped + r"\)")),
+        ("arrow", re.compile(r"→\s*`?" + escaped + r"`?(?![\w-])")),
+        ("link", re.compile(r"\]\((?:\.{1,2}/)*" + escaped + r"/")),
+        ("path", re.compile(r"(?<![\w/-])" + escaped + r"/SKILL\.md")),
+        ("named", re.compile(r"(?<![\w-])" + escaped + r"\s+(?:스킬|skill)\b")),
+    ]
+    if "-" in name:
+        # A hyphenated slug is a distinctive identifier, so a bare mention is a reference.
+        # Single-word names get referencing forms only: measured against the installed
+        # skills, bare matching on them is indistinguishable from ordinary prose — a
+        # same-named CLI the skill legitimately drives, or a common noun (build/scaffold).
+        forms.append(("bare", re.compile(r"(?<![\w/-])" + escaped + r"(?![\w/-])")))
+    return forms
+
+
+def is_intra_skill_path(source: str, match: re.Match[str], name: str, skill_dir: Path) -> bool:
+    """True when the matched name sits in a path that resolves inside this skill.
+
+    A nested directory may share a sibling's name (a router bundling its parts);
+    linking into it is intra-skill. A bare name with no path stays a reference.
+    """
+    offset = match.group(0).find(name)
+    if offset == -1:
+        return False
+    start = end = match.start() + offset
+    while start > 0 and PATH_CHAR_RE.match(source[start - 1]):
+        start -= 1
+    while end < len(source) and PATH_CHAR_RE.match(source[end]):
+        end += 1
+    token = source[start:end].split("#", 1)[0]
+    if "/" not in token:
+        return False
+    root = skill_dir.resolve()
+    for candidate in (token, token.rstrip(".:")):
+        path = (root / candidate).resolve()
+        if path.exists() and (path == root or root in path.parents):
+            return True
+    return False
+
+
+def first_cross_skill_match(source: str, pattern: re.Pattern[str], name: str, skill_dir: Path,
+                           table_exempt: bool | str = False) -> re.Match[str] | None:
+    for match in pattern.finditer(source):
+        if table_exempt and TABLE_ROW_RE.match(source[source.rfind("\n", 0, match.start()) + 1:]):
+            # The bare form also matches a backticked/parenthesized name; that same occurrence is exempt.
+            if table_exempt is True or source[max(match.start() - 1, 0):match.start()] + source[match.end():match.end() + 1] in ("``", "()"):
+                continue
+        if not is_intra_skill_path(source, match, name, skill_dir):
+            return match
+    return None
+
+
+def lint_cross_skill_references(text: str, description: str, skill_dir: Path) -> list[str]:
+    """Flag prose that names another skill — routing to a sibling breaks self-containment."""
+    issues: list[str] = []
+    siblings = sibling_skill_names(skill_dir)
+    if not siblings:
+        return issues
+    # Blank fenced code but keep its newlines, so reported line numbers match the file.
+    prose = FENCED_CODE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    for name in siblings:
+        for label, pattern in cross_skill_reference_forms(name):
+            if first_cross_skill_match(description, pattern, name, skill_dir):
+                issues.append(f"description [{label}]: {name}")
+                break
+            match = first_cross_skill_match(prose, pattern, name, skill_dir,
+                                            table_exempt=True if label in ("backtick", "parenthesized") else label == "bare" and "bare")
+            if match:
+                lineno = prose[: match.start()].count("\n") + 1
+                issues.append(f"line {lineno} [{label}]: {name}")
+                break
+    return issues
+
+
+def markdown_body(text: str) -> str:
+    match = FRONTMATTER_BODY_RE.match(text)
+    return match.group(1) if match else text
+
+
+def github_slug(text: str) -> str:
+    """GitHub-style anchor, identical to scripts/add-toc."""
+    text = LINK_TEXT_RE.sub(r"\1", text).lower()
+    kept = "".join(ch for ch in text if ch in " -_" or unicodedata.category(ch)[0] in "LMN")
+    return kept.replace(" ", "-")
+
+
+def heading_slugs(lines: list[str]) -> set[str]:
+    """Anchors of every ATX heading outside fenced code, with GitHub's -1, -2 dedupe."""
+    slugs: set[str] = set()
+    seen: dict[str, int] = {}
+    fence: str | None = None
+    for line in lines:
+        opened = FENCE_OPEN_RE.match(line)
+        if fence is not None:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence) \
+                    and not line.strip()[len(opened.group(1)):].strip():
+                fence = None
+            continue
+        if opened:
+            fence = opened.group(1)
+            continue
+        match = ATX_HEADING_RE.match(line)
+        if match:
+            base = github_slug(CLOSING_HASHES_RE.sub("", match.group(2) or "").strip())
+            count = seen.get(base, 0)
+            seen[base] = count + 1
+            slugs.add(base if count == 0 else f"{base}-{count}")
+    return slugs
+
+
+def toc_problem(text: str, allow_search_terms: bool = False) -> str | None:
+    """None when the first TOC_WINDOW_LINES lines hold a working TOC; else the reason.
+
+    A working TOC is a TOC heading followed by list items (plain section names or anchor
+    links), or TOC_ANCHOR_ITEM_MIN untitled anchor items; every anchor must match a
+    heading in the file. A bare
+    heading is not a TOC: it passes a title check while showing nothing.
+    """
+    lines = text.splitlines()
+    head = lines[:TOC_WINDOW_LINES]
+    if allow_search_terms and SEARCH_TERMS_RE.search("\n".join(head)):
+        return None
+    slugs = heading_slugs(lines)
+    candidates: list[list[str]] = []
+    for index, line in enumerate(head):
+        if TOC_HEADING_RE.match(line):
+            items, probe = [], index + 1
+            while probe < len(head) and not head[probe].strip():
+                probe += 1
+            while probe < len(head) and (TOC_LIST_ITEM_RE.match(head[probe]) or not head[probe].strip()):
+                if head[probe].strip():
+                    anchor = TOC_ITEM_ANCHOR_RE.match(head[probe])
+                    items.append(anchor.group(1) if anchor else None)  # None: plain section name
+                probe += 1
+            candidates.append(items)
+    untitled = [m.group(1) for m in map(TOC_ITEM_ANCHOR_RE.match, head) if m]
+    if len(untitled) >= TOC_ANCHOR_ITEM_MIN:
+        candidates.append(untitled)
+    if not candidates:
+        return "no table of contents"
+    best = None
+    for items in candidates:
+        if not items:
+            best = best or "table-of-contents heading with no anchor items under it"
+            continue
+        unknown = [a for a in items if a is not None and unquote(a).lower() not in slugs]
+        if not unknown:
+            return None
+        best = "table-of-contents anchors that match no heading: " + ", ".join("#" + a for a in unknown[:3]) \
+            + (f" (+{len(unknown) - 3} more)" if len(unknown) > 3 else "")
+    return best
+
+
+def has_toc(text: str, allow_search_terms: bool = False) -> bool:
+    return toc_problem(text, allow_search_terms) is None
+
+
+def reference_files(skill_dir: str) -> list[str]:
+    """Every *.md a reader could be pointed at, minus meta files, data dirs and nested skills."""
+    root = glob.escape(skill_dir)
+    nested = {
+        os.path.dirname(p) for p in glob.glob(os.path.join(root, "**", "SKILL.md"), recursive=True)
+        if os.path.dirname(p) != skill_dir
+    }
+    refs = []
+    for path in glob.glob(os.path.join(root, "**", "*.md"), recursive=True):
+        rel = os.path.relpath(path, skill_dir)
+        if rel == "SKILL.md" or any(path.startswith(n + os.sep) for n in nested):
+            continue
+        if set(rel.split(os.sep)[:-1]) & REFERENCE_SKIP_DIRS or REFERENCE_SKIP_NAME_RE.match(os.path.basename(rel)):
+            continue
+        refs.append(path)
+    return sorted(refs)
+
+
+def md_link_targets(text: str, base: str, root: str) -> set[str]:
+    targets = set()
+    for target in MD_LINK_RE.findall(text) + MD_CODE_PATH_RE.findall(text):
+        if target.startswith("http"):
+            continue
+        path = os.path.normpath(os.path.join(base, target))
+        if not os.path.exists(path):
+            path = os.path.normpath(os.path.join(root, target))
+        targets.add(path)
+    return targets
+
+
+def read_lenient(path: str) -> str:
+    with open(path, encoding="utf-8", errors="ignore") as handle:
+        return handle.read()
+
+
+def lint_structure(skill_dir: Path, text: str, allow_search_terms: bool = False) -> dict:
+    """T1 long reference without TOC, T2a two-hop reference, T2b orphan reference, T3 body size."""
+    root = str(skill_dir)
+    body = markdown_body(text)
+    refs = reference_files(root)
+    direct = md_link_targets(body, root, root)
+    # A plain-text mention of the relative path in the body also counts as a pointer.
+    direct.update(path for path in refs if os.path.relpath(path, root) in body)
+    via: collections.Counter[str] = collections.Counter()
+    for path in refs:
+        for target in md_link_targets(read_lenient(path), os.path.dirname(path), root):
+            if target != path:
+                via[target] += 1
+    result = {"body_chars": len(body), "t1": [], "t2a": [], "t2b": []}
+    for path in refs:
+        rel = os.path.relpath(path, root)
+        ref_text = read_lenient(path)
+        n_lines = len(ref_text.splitlines())
+        problem = toc_problem(ref_text, allow_search_terms) if n_lines > TOC_MIN_LINES else None
+        if problem:
+            result["t1"].append((rel, n_lines, problem))
+        if path not in direct:
+            result["t2a" if via[path] else "t2b"].append(rel)
+    return result
+
+
+def parse_operating_targets(frontmatter: dict[str, str], warnings: list[str]) -> list[str]:
+    raw_value = frontmatter.get("metadata.operating-targets", "")
+    if not raw_value and frontmatter.get("repo-operating-targets", ""):
+        raw_value = frontmatter["repo-operating-targets"]
+        warnings.append("repo-operating-targets is legacy; move it under metadata.operating-targets")
+    return [entry.strip().rstrip("/") for entry in raw_value.split(",") if entry.strip()]
+
+
+def is_conditional_line(line: str) -> bool:
+    lowered = line.lower()
+    if any(marker in lowered for marker in CONDITIONAL_MARKERS_EN):
+        return True
+    return any(marker in line for marker in CONDITIONAL_MARKERS_KO)
+
+
+def is_declared_target(token: str, declared: list[str]) -> bool:
+    normalized = token.rstrip("/")
+    return any(normalized == entry or normalized.startswith(entry + "/") for entry in declared)
+
+
+def lint_repo_path_dependencies(text: str, body_start: int, declared: list[str]) -> list[str]:
+    issues: list[str] = []
+    if body_start == -1:
+        return issues
+    for lineno, line in enumerate(text.splitlines()[body_start + 1 :], start=body_start + 2):
+        if is_conditional_line(line):
+            continue
+        for match in REPO_PATH_TOKEN_RE.finditer(line):
+            token = match.group(1)
+            if is_declared_target(token, declared):
+                continue
+            issues.append(f"line {lineno}: {token}")
+    return issues
+
+
+def targets_shared_runtimes(declared: list[str], layout: str, skill_dir: Path) -> bool:
+    """True when the skill is meant for Codex or a shared .agents/skills folder."""
+    if any(entry.startswith((".codex", ".agents")) for entry in declared) or layout in ("global", "project"):
+        return True
+    return skill_dir.parent.name == "skills" and skill_dir.parent.parent.name == ".codex"
+
+
+def first_sentence(text: str) -> str:
+    return SENTENCE_END_RE.split(text.strip(), maxsplit=1)[0]
+
+
+def lint_description(frontmatter: dict[str, str], description: str) -> list[str]:
+    warnings: list[str] = []
+    if FILLER_OPENER_RE.match(first_sentence(description)):
+        warnings.append("description opens with \"This skill …\"; put the core use and the words users type in the"
+                        " first sentence (runtimes shorten descriptions when the listing overflows)")
+    if not TRIGGER_CLAUSE_RE.search(description + " " + frontmatter.get("when_to_use", "")):
+        warnings.append("description has no trigger clause (\"Use when …\"); say when to load the skill")
+    entry = len(description) + len(frontmatter.get("when_to_use", ""))
+    if entry > CLAUDE_ENTRY_CHAR_CAP:
+        warnings.append(f"description + when_to_use is {entry} chars; Claude Code cuts a listing entry at"
+                        f" {CLAUDE_ENTRY_CHAR_CAP:,} chars")
+    return warnings
+
+
+def listing_chars(skills_dir: Path) -> tuple[int, int]:
+    """(skill count, name + description chars) of the skills installed in one folder."""
+    count = total = 0
+    for entry in sorted(skills_dir.iterdir()):
+        md = entry / "SKILL.md"
+        if entry.is_dir() and md.is_file():
+            data, _, _ = parse_frontmatter(md.read_text(encoding="utf-8", errors="ignore"))
+            count += 1
+            total += len(data.get("name", entry.name)) + len(data.get("description", ""))
+    return count, total
+
+
+def lint_claude_only_syntax(text: str, body_start: int) -> list[str]:
+    """Body syntax only Claude Code expands. Substitutions count anywhere; ! injection in prose."""
+    if body_start == -1:
+        return []
+    lines = text.splitlines()
+    body = "\n".join(lines[body_start + 1:])
+    prose = FENCED_CODE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), body)
+    hits = []
+    for source, pattern in ((body, CLAUDE_ONLY_SUBST_RE), (prose, CLAUDE_ONLY_INJECT_RE)):
+        for match in pattern.finditer(source):
+            hits.append((source[:match.start()].count("\n") + body_start + 2, match.group(0)))
+    return [f"line {n}: {token}" for n, token in sorted(hits)[:5]]
+
+
+def lint_stub(text: str, skill_md: Path) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for a CLI wrapper skill."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    size = skill_md.stat().st_size
+    if size > STUB_MAX_BYTES:
+        errors.append(f"skill-stub SKILL.md is {size} bytes, over {STUB_MAX_BYTES} (stubs are 1-4 KB; move the"
+                      " manual into the tool's own guide)")
+    body = markdown_body(text)
+    code = [m.group(0) for m in FENCED_CODE_RE.finditer(body)] + INLINE_CODE_RE.findall(body)
+    if not any(STUB_HELP_RE.search(snippet) for snippet in code):
+        warnings.append("skill-stub has no `<tool> help <command>` step; point the agent at the tool's own guide")
+    for label, pattern, reason in STUB_GUARDS:
+        if not pattern.search(body):
+            warnings.append(f"skill-stub missing failure guard ({label}): {reason}")
+    return errors, warnings
+
+
+def provider_facts_warning(today: date) -> str | None:
+    if not STANDARDS_FILE.is_file():
+        return None
+    match = PROVIDER_DATE_RE.search(STANDARDS_FILE.read_text(encoding="utf-8"))
+    if not match:
+        return f"provider facts date (확인 날짜: YYYY-MM-DD) not found in {STANDARDS_FILE.name}"
+    age = (today - date.fromisoformat(match.group(1))).days
+    if age > PROVIDER_FACTS_MAX_AGE_DAYS:
+        return (f"provider facts in {STANDARDS_FILE.name} were checked {match.group(1)} ({age} days ago, over"
+                f" {PROVIDER_FACTS_MAX_AGE_DAYS}); re-check them against the provider docs")
+    return None
+
+
+def fail(message: str, errors: list[str]) -> None:
+    errors.append(message)
+
+
+def classify_layout(skill_dir: Path) -> tuple[str, Path | None]:
+    """Structural layout detection — the layout is derived from the path shape.
+
+    Marker-file walk-up was abandoned deliberately: a marker like
+    .agents/skills/AGENTS.md exists at $HOME on real machines, which makes the
+    home directory indistinguishable from a project root. The path shape needs
+    no marker: a skill at X/.agents/skills/slug makes X the root by construction.
+    """
+    d = skill_dir.resolve()
+    parent, grand = d.parent, d.parent.parent
+    parts = d.parts
+    for marker in INSTALLER_MANAGED:
+        for i in range(len(parts) - len(marker)):
+            if parts[i:i + len(marker)] == marker:
+                return "installer-managed", Path(*parts[:i + len(marker)])
+    if parent.name == "skills" and any((grand / m).is_file() for m in PLUGIN_MANIFESTS):
+        return "plugin", grand
+    if parent.name == "skills" and grand.name == ".agents":
+        root = grand.parent
+        return ("global", root) if root == Path.home().resolve() else ("project", root)
+    if parent.name == "skills" and grand.name in (".claude", ".codex"):
+        return ("other", grand.parent)
+    return ("other", None)
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, str], int, list[str]]:
+    errors: list[str] = []
+    lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        return {}, -1, ["SKILL.md must start with YAML frontmatter delimiter"]
+
+    end = -1
+    for index, line in enumerate(lines[1:], start=1):
+        if line == "---":
+            end = index
+            break
+    if end == -1:
+        return {}, -1, ["SKILL.md frontmatter must have closing delimiter"]
+
+    data: dict[str, str] = {}
+    key_re = re.compile(r"^([A-Za-z0-9_-]+):(?:\s*(.*))?$")
+    current_key: str | None = None
+    for raw_line in lines[1:end]:
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+            continue
+        match = key_re.match(raw_line)
+        if match:
+            key, value = match.group(1), (match.group(2) or "").strip()
+            current_key = key
+            if value in {">", "|"}:
+                data[key] = ""
+            else:
+                data[key] = value.strip("\"'")
+            continue
+        if current_key and raw_line.startswith((" ", "\t")):
+            if current_key == "metadata":
+                sub = re.match(r"^\s+([A-Za-z0-9_-]+):\s*(.*)$", raw_line)
+                if sub:
+                    data[f"metadata.{sub.group(1)}"] = sub.group(2).strip().strip("\"'")
+                    continue
+            data[current_key] = (data.get(current_key, "") + " " + raw_line.strip()).strip()
+            continue
+        errors.append(f"frontmatter line is not a simple YAML key/value or continuation: {raw_line}")
+    return data, end, errors
+
+
+def validate_skill(skill_dir: Path, forced_layout: str | None = None, strict_structure: bool = False,
+                   stub: bool = False, today: date | None = None) -> tuple[bool, list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    skill_dir = skill_dir.resolve()
+    skill_md = skill_dir / "SKILL.md"
+
+    if not skill_dir.is_dir():
+        fail(f"skill directory does not exist: {skill_dir}", errors)
+        return False, errors, warnings
+    if not skill_md.exists():
+        fail("SKILL.md not found", errors)
+        return False, errors, warnings
+
+    text = skill_md.read_text(encoding="utf-8")
+    frontmatter, body_start, fm_errors = parse_frontmatter(text)
+    errors.extend(fm_errors)
+
+    name = frontmatter.get("name", "").strip()
+    description = frontmatter.get("description", "").strip()
+    if not name:
+        fail("frontmatter missing name", errors)
+    elif not NAME_RE.match(name):
+        fail(f"name must be lowercase kebab-case: {name}", errors)
+    elif len(name) > 64:
+        fail(f"name must be at most 64 chars: {len(name)}", errors)
+    elif name != skill_dir.name:
+        fail(f"name must match directory basename: {name} != {skill_dir.name}", errors)
+    if name and any(word in name for word in RESERVED_NAME_WORDS):
+        fail(f"name must not contain reserved words (anthropic, claude): {name}", errors)
+
+    # repo-operating-targets already gets its own legacy warning.
+    extension_keys = sorted(
+        key for key in frontmatter
+        if "." not in key and key not in SPEC_FRONTMATTER_KEYS and key != "repo-operating-targets"
+    )
+    if extension_keys:
+        warnings.append(
+            "frontmatter keys outside the Agent Skills spec: " + ", ".join(extension_keys)
+            + " (runtime extensions or silently ignored; spec-only upload paths such as"
+            " claude.ai and the Skills API reject them)"
+        )
+
+    if not description:
+        fail("frontmatter missing description", errors)
+    elif len(description.encode("utf-8")) > 1024:
+        # House-policy byte budget (prompt-budget constraint, not a universal loader
+        # guarantee). Hangul costs 3 bytes per char in UTF-8, so a Korean description
+        # can sit well under 1024 chars and still overflow.
+        fail(
+            "description must be at most 1024 bytes: "
+            f"{len(description.encode('utf-8'))} ({len(description)} chars)",
+            errors,
+        )
+    elif "<" in description or ">" in description:
+        fail("description must not contain angle brackets", errors)
+    if description:
+        warnings.extend(lint_description(frontmatter, description))
+
+    line_count = len(text.splitlines())
+    if line_count > 500:
+        fail(f"SKILL.md must be at most 500 lines: {line_count}", errors)
+
+    declared_targets = parse_operating_targets(frontmatter, warnings)
+    detected_layout, root = classify_layout(skill_dir)
+    layout = forced_layout or detected_layout
+    shared = targets_shared_runtimes(declared_targets, layout, skill_dir)
+
+    structure = lint_structure(skill_dir, text, allow_search_terms=shared)
+    if structure["body_chars"] > BODY_CHAR_BUDGET:
+        warnings.append(
+            "T3 SKILL.md body over 15,000 chars (about 5,000 tokens; after compaction only the first"
+            f" 5,000 tokens are re-attached): {structure['body_chars']} chars"
+        )
+    # --strict-structure turns T1/T2 into failures; the text stays the same.
+    report = errors.append if strict_structure else warnings.append
+    for rel, n_lines, problem in structure["t1"]:
+        if problem == "no table of contents":
+            report(f"T1 reference over 100 lines without a table of contents in its first 60 lines: {rel} ({n_lines} lines)")
+        else:
+            report(f"T1 reference over 100 lines without a working table of contents in its first 60 lines: {rel}"
+                   f" ({n_lines} lines; {problem})")
+    for rel in structure["t2a"]:
+        report(f"T2a reference reachable only through another reference (two hops from SKILL.md): {rel}")
+    for rel in structure["t2b"]:
+        report(f"T2b reference not linked from SKILL.md or any reference (orphan): {rel}")
+    counts = {key: len(structure[key]) for key in ("t1", "t2a", "t2b")}
+    if any(counts.values()):
+        warnings.append(f"structure: T1={counts['t1']} T2a={counts['t2a']} T2b={counts['t2b']}")
+
+    for match in LINK_RE.finditer(text):
+        rel = match.group("path")
+        if not (skill_dir / rel).exists():
+            fail(f"relative link target missing: {rel}", errors)
+
+    for issue in lint_repo_path_dependencies(text, body_start, declared_targets):
+        fail(
+            "repo path dependency must be conditional/optional or declared in "
+            f"frontmatter metadata.operating-targets: {issue}",
+            errors,
+        )
+
+    for issue in lint_cross_skill_references(text, description, skill_dir):
+        fail(
+            "cross-skill reference breaks self-containment; state the boundary by "
+            f"capability instead of naming another skill: {issue}",
+            errors,
+        )
+
+    if shared:
+        for issue in lint_claude_only_syntax(text, body_start):
+            warnings.append("Claude Code-only body syntax in a skill for Codex or a shared folder (literal text"
+                            f" elsewhere; a failing ! injection aborts the call): {issue}")
+
+    if stub or frontmatter.get("metadata.skill-stub"):
+        stub_errors, stub_warnings = lint_stub(text, skill_md)
+        errors.extend(stub_errors)
+        warnings.extend(stub_warnings)
+
+    if layout in ("global", "project") and root is not None:
+        count, chars = listing_chars(skill_dir.parent)
+        if chars > CODEX_LISTING_CHAR_BUDGET:
+            warnings.append(f"{skill_dir.parent} lists {count} skills in {chars} chars of name + description; Codex's"
+                            f" default listing budget is {CODEX_LISTING_CHAR_BUDGET:,} chars, so descriptions get"
+                            " shortened — front-load them")
+
+    if layout == "installer-managed":
+        warnings.append(f"installer-managed: {root} is owned by the runtime installer; do not edit or delete this"
+                        " skill — update it through its installer, or turn it off (lifecycle.md Disable)")
+    elif layout == "plugin":
+        manifests = [m for m in PLUGIN_MANIFESTS if root is not None and (root / m).is_file()]
+        if not manifests:
+            base = root if root is not None else skill_dir.parent.parent
+            fail(f"plugin layout needs a manifest beside skills/: {base}/plugin.json or"
+                 f" {base}/.claude-plugin/plugin.json", errors)
+    elif layout == "project" and root is not None:
+        adapter = root / ".claude" / "skills" / skill_dir.name
+        if adapter.is_symlink():
+            try:
+                resolved = adapter.resolve()
+            except OSError:
+                resolved = None
+            if resolved != skill_dir.resolve():
+                fail(f"wrong .claude adapter symlink target: {os.readlink(adapter)} "
+                     f"(resolves to {resolved}, expected {skill_dir.resolve()})", errors)
+        elif adapter.exists() and adapter.resolve() == skill_dir.resolve():
+            pass  # .claude/skills itself links to .agents/skills (directory-level adapter)
+        elif (root / ".claude" / "skills").is_dir():
+            # This project uses the adapter convention — a missing link is a registration failure.
+            fail(f"missing .claude adapter symlink: {adapter}", errors)
+        else:
+            warnings.append("project has no .claude/skills adapter dir; adapter check skipped")
+    elif layout == "global" and root is not None:
+        adapter = Path.home() / ".claude" / "skills" / skill_dir.name
+        if adapter.is_symlink():
+            try:
+                resolved = adapter.resolve()
+            except OSError:
+                resolved = None
+            if resolved != skill_dir.resolve():
+                fail(f"wrong global adapter symlink target: {os.readlink(adapter)} "
+                     f"(resolves to {resolved}, expected {skill_dir.resolve()})", errors)
+        else:
+            warnings.append("global adapter symlink not found (installer may not have run); skipped")
+    elif forced_layout in ("project", "global", "installer-managed") and root is None:
+        warnings.append("forced layout has no derivable root")
+    else:
+        warnings.append(f"unrecognized layout; layout checks skipped: {skill_dir}")
+        if skill_dir.parent.name == "skills" and skill_dir.parent.parent.name in (".claude", ".codex"):
+            warnings.append("note: this path is conventionally an adapter directory; "
+                            "originals usually live under a .agents/skills source")
+        if skill_dir.parent.name == "skills" and skill_dir.parent.parent.name == ".codex":
+            warnings.append("Codex user-scope candidate: whether Codex loads user skills from .codex/skills is"
+                            " unconfirmed (확인 필요); its documented user location is $HOME/.agents/skills")
+            twin = skill_dir.parent.parent.parent / ".agents" / "skills" / skill_dir.name
+            if (twin / "SKILL.md").is_file():
+                warnings.append(f"same skill name also at {twin}: Codex lists both and does not merge them")
+
+    if body_start == -1:
+        fail("markdown body missing after frontmatter", errors)
+
+    stale = provider_facts_warning(today or date.today())
+    if stale:
+        warnings.append(stale)
+
+    return not errors, errors, warnings
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Validate an agent skill package.")
+    parser.add_argument("skill_dir", help="Path to a skill directory containing SKILL.md")
+    parser.add_argument("--layout", choices=["project", "global", "plugin", "installer-managed", "other"], default=None,
+                        help="override structural layout detection")
+    parser.add_argument("--strict-structure", action="store_true",
+                        help="report T1/T2a/T2b structure findings as FAIL instead of WARN")
+    parser.add_argument("--stub", action="store_true",
+                        help="apply the CLI wrapper (metadata.skill-stub) checks even without the metadata key")
+    args = parser.parse_args()
+
+    # SKILL_MANAGER_TODAY (YYYY-MM-DD) lets the eval test the provider-facts age check.
+    today = date.fromisoformat(os.environ["SKILL_MANAGER_TODAY"]) if os.environ.get("SKILL_MANAGER_TODAY") else None
+    ok, errors, warnings = validate_skill(Path(args.skill_dir), forced_layout=args.layout,
+                                          strict_structure=args.strict_structure, stub=args.stub, today=today)
+    for warning in warnings:
+        print(f"WARN {warning}")
+    if ok:
+        print(f"PASS skill valid: {Path(args.skill_dir)}")
+        return 0
+    for error in errors:
+        print(f"FAIL {error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
