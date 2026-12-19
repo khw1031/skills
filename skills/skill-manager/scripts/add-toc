@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Generate a table of contents (H2/H3) for long markdown references (stdlib-only).
+
+Default: print the TOC block to stdout. --write inserts it into the file.
+The TOC is inserted after YAML frontmatter and after the first H1 line (plus one
+blank line), or at the top when there is no leading H1. Headings and anchors are
+never changed; only blank lines adjacent to the inserted block are normalized.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import unicodedata
+from pathlib import Path
+from urllib.parse import unquote
+
+
+# Keep TOC detection identical to validate-skill's T1 lint, so a file this script
+# writes is never flagged by the lint and a second --write is a no-op.
+TOC_WINDOW_LINES = 60
+TOC_HEADING_RE = re.compile(r"^#{1,4}\s*(contents|table of contents|toc|목차|차례)\b", re.I | re.M)
+TOC_ANCHOR_ITEM_MIN = 3
+# Only headings the T1 lint recognizes, so the inserted block always satisfies it.
+HEADING_CHOICES = ("Contents", "목차")
+
+ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+CLOSING_HASHES_RE = re.compile(r"(?:^|[ \t]+)#+$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+LINK_TEXT_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+
+
+TOC_ITEM_ANCHOR_RE = re.compile(r"^\s*[-*\d.]+\s*\[[^\]]*\]\(#([^)\s]*)\)")
+TOC_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\S")
+
+
+def has_toc(text: str) -> bool:
+    """Same judgment as validate-skill's toc_problem() without the search-terms allowance:
+    a TOC heading followed by anchor items, or TOC_ANCHOR_ITEM_MIN untitled items, whose
+    anchors all match headings. A bare TOC heading does not count."""
+    lines = text.splitlines()
+    head = lines[:TOC_WINDOW_LINES]
+    seen: dict[str, int] = {}
+    slugs = set()
+    for _, _, heading in scan_headings(lines, 0):
+        base = github_slug(heading)
+        count = seen.get(base, 0)
+        seen[base] = count + 1
+        slugs.add(base if count == 0 else f"{base}-{count}")
+    candidates = []
+    for index, line in enumerate(head):
+        if TOC_HEADING_RE.match(line):
+            items, probe = [], index + 1
+            while probe < len(head) and (TOC_LIST_ITEM_RE.match(head[probe]) or not head[probe].strip()):
+                if head[probe].strip():
+                    anchor = TOC_ITEM_ANCHOR_RE.match(head[probe])
+                    items.append(anchor.group(1) if anchor else None)  # None: plain section name
+                probe += 1
+            candidates.append(items)
+    untitled = [m.group(1) for m in map(TOC_ITEM_ANCHOR_RE.match, head) if m]
+    if len(untitled) >= TOC_ANCHOR_ITEM_MIN:
+        candidates.append(untitled)
+    return any(items and all(a is None or unquote(a).lower() in slugs for a in items) for items in candidates)
+
+
+def frontmatter_end(lines: list[str]) -> int:
+    """Index of the first line after YAML frontmatter (0 when there is none)."""
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        return 0
+    for index in range(1, len(lines)):
+        if lines[index].rstrip("\r\n") == "---":
+            return index + 1
+    return 0
+
+
+def scan_headings(lines: list[str], start: int) -> list[tuple[int, int, str]]:
+    """(line index, level, text) of ATX headings outside fenced code."""
+    headings = []
+    fence: str | None = None
+    for index in range(start, len(lines)):
+        line = lines[index].rstrip("\r\n")
+        fence_match = FENCE_RE.match(line)
+        if fence is not None:
+            if fence_match and fence_match.group(1)[0] == fence[0] and len(fence_match.group(1)) >= len(fence) \
+                    and not line.strip()[len(fence_match.group(1)):].strip():
+                fence = None
+            continue
+        if fence_match:
+            fence = fence_match.group(1)
+            continue
+        match = ATX_RE.match(line)
+        if match:
+            text = CLOSING_HASHES_RE.sub("", match.group(2) or "").strip()
+            headings.append((index, len(match.group(1)), text))
+    return headings
+
+
+def github_slug(text: str) -> str:
+    """GitHub-style anchor: lowercase, keep letters/marks/digits/_/-/space, spaces to hyphens."""
+    text = LINK_TEXT_RE.sub(r"\1", text).lower()
+    kept = "".join(
+        ch for ch in text
+        if ch in " -_" or unicodedata.category(ch)[0] in "LMN"
+    )
+    return kept.replace(" ", "-")
+
+
+def is_toc_heading(text: str) -> bool:
+    return bool(TOC_HEADING_RE.match("## " + text))
+
+
+def toc_block_end(lines: list[str], start: int) -> int | None:
+    """If an add-toc block begins at `start`, return the index after it."""
+    if start >= len(lines):
+        return None
+    match = ATX_RE.match(lines[start].rstrip("\r\n"))
+    if not match or len(match.group(1)) != 2 or not is_toc_heading(match.group(2) or ""):
+        return None
+    index = start + 1
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    items = index
+    while index < len(lines) and re.match(r"^\s*- \[.*\]\(#.*\)\s*$", lines[index]):
+        index += 1
+    # An empty or broken TOC heading still counts as a block so --write replaces it.
+    return index if index > items else start + 1
+
+
+def plan(path: Path, heading: str, min_lines: int, force: bool) -> tuple[str | None, str | None, str]:
+    """Return (block, new_text, skip_reason). skip_reason is '' when there is work to do."""
+    raw = path.read_bytes().decode("utf-8")
+    lines = raw.splitlines(keepends=True)
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    if len(lines) <= min_lines and not force:
+        return None, None, f"{len(lines)} lines (<= {min_lines})"
+
+    body_start = frontmatter_end(lines)
+    headings = scan_headings(lines, body_start)
+
+    # Insertion point: after the first H1 (+ its blank line) when the first heading is an H1.
+    insert_at = body_start
+    if headings and headings[0][1] == 1:
+        insert_at = headings[0][0] + 1
+    probe = insert_at
+    while probe < len(lines) and not lines[probe].strip():
+        probe += 1
+    existing_end = toc_block_end(lines, probe)
+
+    if not force and has_toc(raw):
+        return None, None, "existing table of contents"
+
+    # Slugs are assigned over every heading in document order (GitHub dedupes across
+    # all levels); the inserted TOC heading takes its place before the H2/H3 entries.
+    replaced = range(probe, existing_end) if existing_end is not None else range(0)
+    ordered = [(i, lvl, txt) for i, lvl, txt in headings if i not in replaced]
+    ordered.append((insert_at - 0.5, 2, heading))
+    ordered.sort(key=lambda item: item[0])
+    seen: dict[str, int] = {}
+    entries = []
+    for index, level, text in ordered:
+        base = github_slug(text)
+        count = seen.get(base, 0)
+        seen[base] = count + 1
+        slug = base if count == 0 else f"{base}-{count}"
+        if index == insert_at - 0.5 or level not in (2, 3) or not text or is_toc_heading(text):
+            continue
+        entries.append(f"{'  ' if level == 3 else ''}- [{text}](#{slug})")
+    if not entries:
+        return None, None, "no H2/H3 headings"
+
+    block_lines = [f"## {heading}", "", *entries]
+    block = "\n".join(block_lines) + "\n"
+
+    prefix = lines[:insert_at]
+    rest_start = existing_end if existing_end is not None else probe
+    while rest_start < len(lines) and not lines[rest_start].strip():
+        rest_start += 1
+    rest = lines[rest_start:]
+    if prefix and not prefix[-1].endswith(("\n", "\r")):
+        prefix[-1] += newline
+    inserted = ([newline] if prefix else []) + [line + newline for line in block_lines] + ([newline] if rest else [])
+    toc_line = len(prefix) + (2 if prefix else 1)
+    if toc_line > TOC_WINDOW_LINES:
+        print(f"note {path}: TOC heading lands on line {toc_line}, past the {TOC_WINDOW_LINES}-line window the T1 lint reads",
+              file=sys.stderr)
+    return block, "".join(prefix + inserted + rest), ""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Print or insert an H2/H3 table of contents for markdown files.")
+    parser.add_argument("files", nargs="+", help="markdown files")
+    parser.add_argument("--write", action="store_true", help="insert the TOC into each file (default: print only)")
+    parser.add_argument("--heading", choices=HEADING_CHOICES, default="Contents",
+                        help="TOC heading; use 목차 for Korean documents (default: Contents)")
+    parser.add_argument("--min-lines", type=int, default=100,
+                        help="skip files with this many lines or fewer (default: 100)")
+    parser.add_argument("--force", action="store_true",
+                        help="ignore the line threshold and existing-TOC check; an add-toc block is regenerated in place")
+    args = parser.parse_args()
+
+    status = 0
+    several = len(args.files) > 1
+    for name in args.files:
+        path = Path(name)
+        if not path.is_file():
+            print(f"error {name}: file not found", file=sys.stderr)
+            status = 2
+            continue
+        block, new_text, reason = plan(path, args.heading, args.min_lines, args.force)
+        if reason:
+            print(f"skip {name}: {reason}")
+            continue
+        if args.write:
+            if new_text == path.read_bytes().decode("utf-8"):
+                print(f"skip {name}: unchanged")
+                continue
+            path.write_bytes(new_text.encode("utf-8"))
+            print(f"wrote {name}")
+            continue
+        if several:
+            print(f"=== {name}")
+        sys.stdout.write(block + "\n")
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

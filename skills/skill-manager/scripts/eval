@@ -1,0 +1,692 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SKILL_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+
+# Default: this skill only. --sweep also validates every sibling skill beside it.
+SWEEP=0
+for arg in "$@"; do
+  case "$arg" in
+    --sweep) SWEEP=1 ;;
+    *) echo "usage: scripts/eval [--sweep]" >&2; exit 2 ;;
+  esac
+done
+
+"$SCRIPT_DIR/validate-skill" "$SKILL_DIR"
+
+python3 - "$SKILL_DIR" "$SWEEP" <<'PY'
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+skill_dir = Path(sys.argv[1])
+sweep = sys.argv[2] == "1"
+skills_root = skill_dir.parent  # wherever the skill is installed, siblings live beside it
+validate = skill_dir / "scripts" / "validate-skill"
+add_toc = skill_dir / "scripts" / "add-toc"
+
+required = [
+    skill_dir / "references" / "lifecycle.md",
+    skill_dir / "references" / "authoring-standards.md",
+    skill_dir / "agents" / "reviewer.md",
+    skill_dir / "agents" / "smoke-tester.md",
+]
+missing = [str(p) for p in required if not p.exists()]
+if missing:
+    raise SystemExit("FAIL missing required files: " + ", ".join(missing))
+
+# Retired files must stay deleted — a zombie copy re-splits the single source.
+retired = [
+    skill_dir / "references" / "local-policy.md",
+    skill_dir / "references" / "provider-principles.md",
+]
+leftover = [str(p) for p in retired if p.exists()]
+if leftover:
+    raise SystemExit("FAIL retired reference files must not exist: " + ", ".join(leftover))
+
+body = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+for phrase in [
+    "The user chooses the install location",
+    "read the target skill in full before editing",
+    "An update leaves no contradiction behind",
+    "house-policy hard limit",
+    "metadata.operating-targets",
+    "detected layout",
+    "scripts/validate-skill",
+    "behavioral check",
+    "UPSTREAM.json",
+    "scripts/add-toc",
+    "create-cli",
+    "metadata.skill-stub",
+]:
+    if phrase not in body:
+        raise SystemExit(f"FAIL SKILL.md missing phrase: {phrase}")
+
+# Retired rules and retracted runtime claims must not resurface.
+for phrase in [
+    "loaders reject the skill outright past that",
+    "relative symlink only",
+    "project skill 원본은",
+    "| skill 경로 형태 |",
+    "| skill path shape |",
+]:
+    if phrase in body:
+        raise SystemExit(f"FAIL SKILL.md must not contain retired rule/claim: {phrase}")
+
+body_lines = len(body.splitlines())
+if body_lines > 160:
+    raise SystemExit(f"FAIL SKILL.md exceeds house body budget (160 lines): {body_lines}")
+
+lifecycle = (skill_dir / "references" / "lifecycle.md").read_text(encoding="utf-8")
+for phrase in [
+    "An update is not an append",
+    "Map before editing",
+    "Restate the current logic",
+    "Sweep the coupled surfaces",
+    "Extend the eval to assert the new invariant",
+    "Layouts and registration",
+    "path shape",
+    "Behavioral check",
+    "fresh session",
+    "should-not-trigger",
+    "fields accepted by the intended distribution path",
+    "## Update an external skill",
+    "three-way",
+    "UPSTREAM.json",
+    "commit_confidence",
+    "## Disable",
+    "skillOverrides",
+    "[[skills.config]]",
+    "## Create a CLI wrapper skill",
+    "skill-stub",
+    "end of guide",
+]:
+    if phrase not in lifecycle:
+        raise SystemExit(f"FAIL lifecycle.md missing phrase: {phrase}")
+
+standards = (skill_dir / "references" / "authoring-standards.md").read_text(encoding="utf-8")
+for phrase in [
+    "Do not reference other skills",
+    "one hop",
+    "Destructive",
+    "disable-model-invocation",
+    "2026-08-27",
+    "allocation decision rules",
+    "get the next action wrong",
+    "moment of consumption",
+    "Applying it to skill structure",
+    "abstention",
+    "folded",
+    "Relative links",
+    "Runtime lifecycle constraints",
+    "first 5,000 tokens",
+    "Fields outside the open standard",
+    "Content and script rules",
+    "State script intent",
+    "T2a",
+    "--strict-structure",
+    "scripts/add-toc",
+    "## Provider facts",
+    "확인 날짜:",
+    "Search terms",
+    "1,536",
+    "8,000",
+    "Front-load the `description`",
+]:
+    if phrase not in standards:
+        raise SystemExit(f"FAIL authoring-standards.md missing phrase: {phrase}")
+
+# Retracted 2026-11-07: Claude Code also supports disable-model-invocation.
+for phrase in ["that is a Pi-specific extension"]:
+    if phrase in standards:
+        raise SystemExit(f"FAIL authoring-standards.md must not contain retracted claim: {phrase}")
+
+# Superseded 2026-11-07: the structure lint shipped, so "later" is stale.
+for phrase in ["stage 2 a validate-skill lint (later)"]:
+    if phrase in standards:
+        raise SystemExit(f"FAIL authoring-standards.md must not contain superseded plan: {phrase}")
+
+
+def write_fixture(root, name, body_lines, extra_frontmatter="", description="fixture skill for lint eval."):
+    fixture_dir = root / name
+    fixture_dir.mkdir(parents=True)
+    frontmatter = f"---\nname: {name}\ndescription: {description}\n{extra_frontmatter}---\n"
+    (fixture_dir / "SKILL.md").write_text(frontmatter + "\n".join(body_lines) + "\n", encoding="utf-8")
+    return fixture_dir
+
+
+def run_validate(target, *flags, home=None):
+    env = dict(os.environ)
+    if home is not None:
+        env["HOME"] = str(home)
+    return subprocess.run(
+        [str(validate), *flags, str(target)], text=True, capture_output=True, check=False, env=env
+    )
+
+
+def sweep_siblings(root):
+    """Validate every skill under root: strict structure without UPSTREAM.json (house), plain with one (vendored)."""
+    for candidate in sorted(Path(root).iterdir()):
+        if not (candidate.is_dir() and (candidate / "SKILL.md").exists()):
+            continue
+        flags = ["--strict-structure"] if not (candidate / "UPSTREAM.json").exists() else []
+        print(("strict: " if flags else "lenient: ") + candidate.name)
+        result = run_validate(candidate, *flags)
+        if result.returncode != 0:
+            raise SystemExit(f"FAIL {candidate.name} does not pass validate-skill: {result.stderr.strip()}")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_root = Path(tmp)
+
+    # --- layer-1: portability lint (harness tokens only) ---
+    # Fixture bodies deliberately stay in Korean: they exercise validate-skill's
+    # Korean conditional markers and Korean-prose lint paths. Do not translate.
+    bad = write_fixture(tmp_root, "fixture-bad",
+                        ["# Fixture", "", "필수 정책은 `.agents/wiki/sample.md` 문서를 읽어 적용한다."])
+    result = run_validate(bad)
+    if result.returncode == 0 or "repo path dependency" not in result.stderr:
+        raise SystemExit("FAIL portability lint did not flag unconditional harness path dependency")
+
+    declared = write_fixture(
+        tmp_root, "fixture-target",
+        ["# Fixture", "", "이 skill은 `.agents/queues/proposals/`에 proposal을 작성한다."],
+        "metadata:\n  operating-targets: .agents/queues\n")
+    result = run_validate(declared)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL metadata.operating-targets fixture must pass: {result.stderr.strip()}")
+
+    legacy = write_fixture(
+        tmp_root, "fixture-legacy",
+        ["# Fixture", "", "이 skill은 `.agents/queues/proposals/`에 proposal을 작성한다."],
+        "repo-operating-targets: .agents/queues\n")
+    result = run_validate(legacy)
+    if result.returncode != 0 or "legacy" not in result.stdout:
+        raise SystemExit("FAIL legacy repo-operating-targets must still pass with a legacy warning")
+
+    conditional = write_fixture(tmp_root, "fixture-conditional",
+                                ["# Fixture", "", "대상 디렉토리의 local rules(`AGENTS.md`)가 있으면 읽고 따른다."])
+    result = run_validate(conditional)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL conditional harness path fixture must pass: {result.stderr.strip()}")
+
+    # --- layer-1: description budget (house policy: 1024 bytes UTF-8, hard) ---
+    over = write_fixture(tmp_root, "fixture-longdesc", ["# Fixture"], description="d" * 1025)
+    result = run_validate(over)
+    if result.returncode == 0 or "description must be at most 1024 bytes" not in result.stderr:
+        raise SystemExit("FAIL 1024-byte description limit not enforced")
+
+    multibyte = write_fixture(tmp_root, "fixture-multibyte-desc", ["# Fixture"], description="가" * 400)
+    result = run_validate(multibyte)
+    if result.returncode == 0 or "description must be at most 1024 bytes" not in result.stderr:
+        raise SystemExit("FAIL description budget must be measured in bytes, not characters")
+
+    at_limit = write_fixture(tmp_root, "fixture-maxdesc", ["# Fixture"], description="d" * 1024)
+    result = run_validate(at_limit)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL description of exactly 1024 bytes must pass: {result.stderr.strip()}")
+
+    # --- layer-1: reserved words and non-spec frontmatter keys ---
+    reserved = write_fixture(tmp_root, "claude-helper", ["# Fixture"])
+    result = run_validate(reserved)
+    if result.returncode == 0 or "reserved words" not in result.stderr:
+        raise SystemExit("FAIL reserved word in name must be rejected")
+
+    extension = write_fixture(tmp_root, "fixture-extension", ["# Fixture"], 'argument-hint: "[x]"\n')
+    result = run_validate(extension)
+    if result.returncode != 0 or "outside the Agent Skills spec: argument-hint" not in result.stdout:
+        raise SystemExit("FAIL non-spec frontmatter key must pass with a portability warning")
+
+    spec_only = write_fixture(tmp_root, "fixture-spec-only", ["# Fixture"],
+                              "license: MIT\nmetadata:\n  author: fixture\n")
+    result = run_validate(spec_only)
+    if result.returncode != 0 or "outside the Agent Skills spec" in result.stdout:
+        raise SystemExit("FAIL spec-only frontmatter must pass without a portability warning")
+
+    # --- layer-1: self-containment (cross-skill references) ---
+    routing = write_fixture(tmp_root, "fixture-routing",
+                            ["# Fixture", "", "새 스킬 저작은 이 스킬이 아니라 `fixture-target`."])
+    result = run_validate(routing)
+    if result.returncode == 0 or "cross-skill reference" not in result.stderr:
+        raise SystemExit("FAIL cross-skill reference lint did not flag a named sibling skill")
+
+    bare = write_fixture(tmp_root, "fixture-bare-ref",
+                         ["# Fixture", "", "NOT for authoring a new skill (that is fixture-target)."])
+    result = run_validate(bare)
+    if result.returncode == 0 or "cross-skill reference" not in result.stderr:
+        raise SystemExit("FAIL cross-skill reference lint missed a bare hyphenated sibling name")
+
+    clean = write_fixture(tmp_root, "fixture-capability-boundary",
+                          ["# Fixture", "", "새 스킬 저작(SKILL.md 작성/구조화)은 이 스킬이 하지 않는다."])
+    result = run_validate(clean)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL capability-phrased boundary must pass: {result.stderr.strip()}")
+
+    fenced = write_fixture(tmp_root, "fixture-fenced-example",
+                           ["# Fixture", "", "```bash", "./scripts/validate-skill ../fixture-target", "```"])
+    result = run_validate(fenced)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL fenced command example must not count as a reference: {result.stderr.strip()}")
+
+    # --- layer-2: structural layout detection ---
+    # project layout with a correct adapter symlink -> PASS
+    proj_ok = write_fixture(tmp_root / "proj-ok" / ".agents" / "skills", "lx", ["# Fixture"])
+    adapters = tmp_root / "proj-ok" / ".claude" / "skills"
+    adapters.mkdir(parents=True)
+    os.symlink("../../.agents/skills/lx", adapters / "lx")
+    result = run_validate(proj_ok)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL project layout with valid adapter must pass: {result.stderr.strip()}")
+
+    # project layout, .claude/skills itself links to .agents/skills -> PASS
+    proj_dirlink = write_fixture(tmp_root / "proj-dirlink" / ".agents" / "skills", "lx", ["# Fixture"])
+    (tmp_root / "proj-dirlink" / ".claude").mkdir(parents=True)
+    os.symlink("../.agents/skills", tmp_root / "proj-dirlink" / ".claude" / "skills")
+    result = run_validate(proj_dirlink)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL directory-level adapter link must pass: {result.stderr.strip()}")
+
+    # project layout, adapter dir exists but symlink missing -> FAIL
+    proj_missing = write_fixture(tmp_root / "proj-missing" / ".agents" / "skills", "lx", ["# Fixture"])
+    (tmp_root / "proj-missing" / ".claude" / "skills").mkdir(parents=True)
+    result = run_validate(proj_missing)
+    if result.returncode == 0 or "missing .claude adapter symlink" not in result.stderr:
+        raise SystemExit("FAIL project layout with adapter dir must require the symlink")
+
+    # project layout, no .claude dir at all -> PASS with warning
+    proj_bare = write_fixture(tmp_root / "proj-bare" / ".agents" / "skills", "lx", ["# Fixture"])
+    result = run_validate(proj_bare)
+    if result.returncode != 0 or "adapter check skipped" not in result.stdout:
+        raise SystemExit("FAIL project layout without adapter dir must pass with a warning")
+
+    # global layout (HOME overridden), no adapter -> PASS with warning
+    fake_home = tmp_root / "home"
+    glob_skill = write_fixture(fake_home / ".agents" / "skills", "gx", ["# Fixture"])
+    result = run_validate(glob_skill, home=fake_home)
+    if result.returncode != 0 or "installer may not have run" not in result.stdout:
+        raise SystemExit("FAIL global layout without adapter must pass with a warning")
+
+    # global layout, wrong adapter target -> FAIL
+    fake_home2 = tmp_root / "home2"
+    glob_bad = write_fixture(fake_home2 / ".agents" / "skills", "gx", ["# Fixture"])
+    decoy = write_fixture(fake_home2 / ".agents" / "skills", "decoy", ["# Fixture"])
+    ga = fake_home2 / ".claude" / "skills"
+    ga.mkdir(parents=True)
+    os.symlink(str(decoy), ga / "gx")
+    result = run_validate(glob_bad, home=fake_home2)
+    if result.returncode == 0 or "wrong global adapter symlink target" not in result.stderr:
+        raise SystemExit("FAIL global layout with wrong adapter target must fail")
+
+    # third location (.codex-style) -> other: PASS with adapter-convention warning
+    codex_like = write_fixture(tmp_root / "anyroot" / ".codex" / "skills", "y", ["# Fixture"])
+    result = run_validate(codex_like)
+    if result.returncode != 0 or "conventionally an adapter directory" not in result.stdout:
+        raise SystemExit("FAIL .codex-style location must pass as 'other' with a convention warning")
+
+    # forced layout override -> other on an arbitrary dir: PASS
+    loose = write_fixture(tmp_root, "fixture-loose", ["# Fixture"])
+    result = run_validate(loose, "--layout", "other")
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL --layout other must pass core-only validation: {result.stderr.strip()}")
+
+    # --- layer-1: structure lint (T1/T2a/T2b/T3) and add-toc ---
+    # Fixtures live in their own parent so sibling-name lint sees only each other.
+    struct_root = tmp_root / "structure"
+    struct_root.mkdir()
+    STRUCT_LINE = re.compile(r"^(WARN|FAIL) (T1 |T2a |T2b |T3 |structure: )")
+
+    def structure_lines(result):
+        return [line for line in (result.stdout + result.stderr).splitlines() if STRUCT_LINE.match(line)]
+
+    def write_files(fixture_dir, files):
+        for rel, content in files.items():
+            path = fixture_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def long_doc(n_lines, title="Guide", sections=("Usage", "Notes")):
+        head = [f"# {title}", "", "Intro paragraph."]
+        for section in sections:
+            head += ["", f"## {section}", "", f"About {section.lower()}."]
+        filler = [f"Line {i}." for i in range(n_lines - len(head))]
+        return "\n".join(head + filler) + "\n"
+
+    def run_add_toc(*args):
+        return subprocess.run([str(add_toc), *map(str, args)], text=True, capture_output=True, check=False)
+
+    def heading_lines(data):
+        return [line for line in data.split(b"\n") if line.startswith(b"#")]
+
+    # (1) long reference with a TOC, linked from SKILL.md -> no structure lines
+    toc_ok = write_fixture(struct_root, "toc-ok", ["# Fixture", "", "Read [references/long.md](references/long.md) when needed."])
+    toc_doc = "# Long\n\n## Contents\n\n- [One](#one)\n- [Two](#two)\n\n## One\n\n## Two\n" + "x\n" * 140
+    write_files(toc_ok, {"references/long.md": toc_doc})
+    result = run_validate(toc_ok)
+    if result.returncode != 0 or structure_lines(result):
+        raise SystemExit(f"FAIL linked long reference with TOC must be clean: {structure_lines(result)} {result.stderr.strip()}")
+
+    # (2) 120-line reference without TOC, linked -> exactly one T1 WARN
+    no_toc = write_fixture(struct_root, "no-toc", ["# Fixture", "", "Read `references/guide.md` before acting."])
+    guide = ["# Guide", "", "Intro paragraph.", "", "## Usage", "", "Use it.", "",
+             "### Step 1: Run `cmd` (fast)!", "", "Run it.", "", "## Usage", "", "Again.", "",
+             "```bash", "## not a heading", "```", "", "## Notes ##", ""]
+    guide += [f"Line {i}." for i in range(120 - len(guide))]
+    write_files(no_toc, {"references/guide.md": "\n".join(guide) + "\n"})
+    result = run_validate(no_toc)
+    t1 = [line for line in result.stdout.splitlines() if line.startswith("WARN T1 ")]
+    if result.returncode != 0 or len(t1) != 1 or "references/guide.md (120 lines)" not in t1[0] \
+            or "WARN structure: T1=1 T2a=0 T2b=0" not in result.stdout:
+        raise SystemExit(f"FAIL 120-line reference without TOC must give exactly one T1 WARN: {result.stdout}")
+
+    # (3) a.md linked; b.md linked only from a.md (relative to a's dir) -> T2a for b only
+    two_hop = write_fixture(struct_root, "two-hop", ["# Fixture", "", "See [references/a.md](references/a.md)."])
+    write_files(two_hop, {"references/a.md": "# A\n\nThen read [b](b.md).\n", "references/b.md": "# B\n"})
+    result = run_validate(two_hop)
+    lines = structure_lines(result)
+    expected = ["WARN T2a reference reachable only through another reference (two hops from SKILL.md): references/b.md",
+                "WARN structure: T1=0 T2a=1 T2b=0"]
+    if result.returncode != 0 or lines != expected:
+        raise SystemExit(f"FAIL two-hop reference must give T2a for b only: {lines}")
+
+    # (4) orphan reference -> T2b
+    orphan = write_fixture(struct_root, "orphan", ["# Fixture"])
+    write_files(orphan, {"references/c.md": "# C\n"})
+    result = run_validate(orphan)
+    if result.returncode != 0 or "WARN T2b reference not linked from SKILL.md or any reference (orphan): references/c.md" \
+            not in result.stdout:
+        raise SystemExit(f"FAIL orphan reference must give T2b: {result.stdout}")
+
+    # (5) SKILL.md body over 15,000 chars -> T3 WARN, still PASS
+    big = write_fixture(struct_root, "big-body", ["# Fixture", ""] + ["x" * 99] * 150 + ["y" * 88])
+    result = run_validate(big)
+    if result.returncode != 0 or "WARN T3 SKILL.md body over 15,000 chars" not in result.stdout \
+            or ": 15100 chars" not in result.stdout:
+        raise SystemExit(f"FAIL 15,100-char body must give a T3 WARN and pass: {result.stdout} {result.stderr.strip()}")
+
+    # (6) --strict-structure turns T1 into FAIL
+    result = run_validate(no_toc, "--strict-structure")
+    if result.returncode != 1 or "FAIL T1 reference over 100 lines" not in result.stderr:
+        raise SystemExit(f"FAIL --strict-structure must fail on T1: rc={result.returncode} {result.stderr.strip()}")
+
+    # (7) add-toc: preview leaves the file alone; --write clears T1, keeps headings, is idempotent
+    guide_path = no_toc / "references" / "guide.md"
+    before = guide_path.read_bytes()
+    preview = run_add_toc(guide_path)
+    if preview.returncode != 0 or guide_path.read_bytes() != before:
+        raise SystemExit(f"FAIL add-toc preview must not modify the file: {preview.stderr.strip()}")
+    expected_block = ("## Contents\n\n- [Usage](#usage)\n  - [Step 1: Run `cmd` (fast)!](#step-1-run-cmd-fast)\n"
+                      "- [Usage](#usage-1)\n- [Notes](#notes)\n\n")
+    if preview.stdout != expected_block:
+        raise SystemExit(f"FAIL add-toc block shape/anchors wrong:\n{preview.stdout}")
+    result = run_add_toc(guide_path, "--write")
+    after = guide_path.read_bytes()
+    if result.returncode != 0 or not after.startswith(b"# Guide\n\n## Contents\n\n- [Usage](#usage)\n"):
+        raise SystemExit(f"FAIL add-toc --write must insert after the H1 and its blank line: {after[:120]!r}")
+    if b"](#notes)\n\nIntro paragraph." not in after:
+        raise SystemExit("FAIL add-toc --write must leave exactly one blank line after the block")
+    if [h for h in heading_lines(after) if h != b"## Contents"] != heading_lines(before):
+        raise SystemExit("FAIL add-toc --write must keep every heading line byte-identical")
+    result = run_validate(no_toc)
+    if result.returncode != 0 or any(line.startswith("WARN T1 ") for line in result.stdout.splitlines()):
+        raise SystemExit(f"FAIL T1 must clear after add-toc --write: {result.stdout}")
+    again = run_add_toc(guide_path, "--write")
+    if again.returncode != 0 or guide_path.read_bytes() != after or "skip" not in again.stdout:
+        raise SystemExit(f"FAIL second add-toc --write must be a no-op: {again.stdout}")
+    missing = run_add_toc(struct_root / "absent.md")
+    if missing.returncode != 2:
+        raise SystemExit("FAIL add-toc on a missing file must exit 2")
+
+    # (8) meta files, data dirs and nested skills are not references -> no structure lines
+    excluded = write_fixture(struct_root, "excluded", ["# Fixture"])
+    sub_skill = "---\nname: sub\ndescription: nested fixture.\n---\n# Sub\n"
+    write_files(excluded, {"references/README.md": long_doc(130), "assets/x.md": long_doc(130),
+                           "sub/SKILL.md": sub_skill, "sub/ref.md": long_doc(130)})
+    result = run_validate(excluded)
+    if result.returncode != 0 or structure_lines(result):
+        raise SystemExit(f"FAIL README/assets/nested-skill files must not be linted: {structure_lines(result)}")
+
+    # (9) Korean reference with --heading 목차 -> recognized by the T1 lint
+    korean = write_fixture(struct_root, "korean", ["# Fixture", "", "설치 전에 `references/guide.md`를 읽는다."])
+    ko_path = korean / "references" / "guide.md"
+    write_files(korean, {"references/guide.md": long_doc(120, "안내", ("설치 방법", "문제 해결"))})
+    result = run_add_toc(ko_path, "--heading", "목차", "--write")
+    ko_text = ko_path.read_text(encoding="utf-8")
+    if result.returncode != 0 or "## 목차\n\n- [설치 방법](#설치-방법)\n- [문제 해결](#문제-해결)\n" not in ko_text:
+        raise SystemExit(f"FAIL add-toc --heading 목차 must write a Korean TOC: {result.stdout}{result.stderr}")
+    result = run_validate(korean)
+    if result.returncode != 0 or structure_lines(result):
+        raise SystemExit(f"FAIL 목차 TOC must satisfy the T1 lint: {structure_lines(result)}")
+
+    # --- layer-1: self-containment exemptions (intra-skill paths, indented fences) ---
+    xref_root = tmp_root / "xref"
+    xref_root.mkdir()
+    write_fixture(xref_root, "xref-target", ["# Target"])
+
+    # A nested dir named like a sibling is part of this skill -> PASS
+    router = write_fixture(xref_root, "xref-router", [
+        "# Router", "", "Read [captions](./xref-target/REFERENCE.md) or `xref-target/REFERENCE.md` when needed."])
+    write_files(router, {"xref-target/REFERENCE.md": "# Nested part\n"})
+    result = run_validate(router)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL intra-skill nested dir named like a sibling must pass: {result.stderr.strip()}")
+
+    # A real link into the sibling skill -> still FAIL
+    real = write_fixture(xref_root, "xref-real", ["# Fixture", "", "See [target](../xref-target/SKILL.md)."])
+    result = run_validate(real)
+    if result.returncode == 0 or "[link]: xref-target" not in result.stderr:
+        raise SystemExit("FAIL link to a sibling skill's SKILL.md must still fail")
+
+    # A sibling name inside a fence indented under a list item -> PASS
+    fence_lines = ["# Fixture", "", "1. Upgrade:", "", "   ```bash", "   npx xref-target upgrade", "   ```"]
+    fenced_list = write_fixture(xref_root, "xref-fence", fence_lines)
+    result = run_validate(fenced_list)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL indented fenced example must not count as a reference: {result.stderr.strip()}")
+
+    # Unindented prose naming the sibling -> still FAIL, reported at its real file line
+    prose = write_fixture(xref_root, "xref-prose", fence_lines + ["", "Then hand off to xref-target."])
+    result = run_validate(prose)
+    if result.returncode == 0 or "line 13 [bare]: xref-target" not in result.stderr:
+        raise SystemExit(f"FAIL prose sibling name must fail at its file line: {result.stderr.strip()}")
+
+    # --- table-row exemption (backtick/parenthesized only) and sweep logic ---
+    tbl_root = tmp_root / "tbl"
+    write_fixture(tbl_root, "fixture-target", ["# Target"])
+    row = write_fixture(tbl_root, "tbl-row", ["# Fixture", "", "| `fixture-target` | type | No |"])
+    result = run_validate(row)
+    if result.returncode != 0:
+        raise SystemExit(f"FAIL backtick name in a table row must pass: {result.stderr.strip()}")
+    prose_ref = write_fixture(tbl_root, "tbl-prose", ["# Fixture", "", "Use `fixture-target` here."])
+    result = run_validate(prose_ref)
+    if result.returncode == 0 or "[backtick]: fixture-target" not in result.stderr:
+        raise SystemExit("FAIL backtick name in prose must still fail")
+    row_link = write_fixture(tbl_root, "tbl-link",
+                             ["# Fixture", "", "| [t](../fixture-target/SKILL.md) | type | No |"])
+    result = run_validate(row_link)
+    if result.returncode == 0 or "[link]: fixture-target" not in result.stderr:
+        raise SystemExit("FAIL link in a table row must still fail")
+
+    # --- improvement 1: layout classification ---
+    lay_root = tmp_root / "layouts"
+    sys_skill = write_fixture(lay_root / "h" / ".codex" / "skills" / ".system", "sx", ["# Fixture"])
+    result = run_validate(sys_skill)
+    if result.returncode != 0 or "installer-managed" not in result.stdout or "unrecognized layout" in result.stdout:
+        raise SystemExit(f"FAIL .codex/skills/.system must classify as installer-managed: {result.stdout}")
+    plug = write_fixture(lay_root / "plug" / "skills", "px", ["# Fixture"])
+    (lay_root / "plug" / ".claude-plugin").mkdir(parents=True)
+    (lay_root / "plug" / ".claude-plugin" / "plugin.json").write_text("{}\n", encoding="utf-8")
+    result = run_validate(plug)
+    if result.returncode != 0 or "unrecognized layout" in result.stdout:
+        raise SystemExit(f"FAIL skill beside a plugin manifest must classify as plugin: {result.stdout}{result.stderr}")
+    bare_plug = write_fixture(lay_root / "noplug" / "skills", "px", ["# Fixture"])
+    result = run_validate(bare_plug, "--layout", "plugin")
+    if result.returncode == 0 or "manifest" not in result.stderr:
+        raise SystemExit("FAIL --layout plugin without a manifest must fail")
+    twin_home = lay_root / "twin"
+    write_fixture(twin_home / ".agents" / "skills", "tx", ["# Fixture"])
+    twin = write_fixture(twin_home / ".codex" / "skills", "tx", ["# Fixture"])
+    result = run_validate(twin)
+    if result.returncode != 0 or "lists both" not in result.stdout:
+        raise SystemExit(f"FAIL same name in .codex/skills and .agents/skills must warn: {result.stdout}")
+
+    # --- improvement 4: front-loaded description ---
+    desc_root = tmp_root / "desc"
+    good_desc = "Lint fixture skills. Use when checking descriptions."
+    filler = write_fixture(desc_root, "filler", ["# Fixture"], description="This skill helps. Use when testing.")
+    result = run_validate(filler)
+    if result.returncode != 0 or 'opens with "This skill' not in result.stdout:
+        raise SystemExit(f"FAIL filler opener must warn: {result.stdout}")
+    good = write_fixture(desc_root, "good-desc", ["# Fixture"], description=good_desc)
+    result = run_validate(good)
+    if result.returncode != 0 or "description" in result.stdout:
+        raise SystemExit(f"FAIL front-loaded description with a trigger must not warn: {result.stdout}")
+    no_trigger = write_fixture(desc_root, "no-trigger", ["# Fixture"], description="Lint fixture skills.")
+    result = run_validate(no_trigger)
+    if result.returncode != 0 or "no trigger clause" not in result.stdout:
+        raise SystemExit(f"FAIL description without a trigger clause must warn: {result.stdout}")
+    long_entry = write_fixture(desc_root, "long-entry", ["# Fixture"], f"when_to_use: {'w' * 1500}\n",
+                               description=good_desc)
+    result = run_validate(long_entry)
+    if result.returncode != 0 or "cuts a listing entry at 1,536" not in result.stdout:
+        raise SystemExit(f"FAIL description + when_to_use over 1,536 chars must warn: {result.stdout}{result.stderr}")
+    crowd = tmp_root / "crowd"
+    for i in range(9):
+        last = write_fixture(crowd / ".agents" / "skills", f"c{i}", ["# Fixture"],
+                             description="Use when crowding. " + "d" * 950)
+    result = run_validate(last)
+    if result.returncode != 0 or "listing budget is 8,000" not in result.stdout:
+        raise SystemExit(f"FAIL project folder over 8,000 listing chars must warn: {result.stdout}")
+
+    # --- improvement 5: Claude Code-only body syntax ---
+    syn_root = tmp_root / "syntax"
+    claude_only = ["# Fixture", "", "Deploy $ARGUMENTS now.", "", "Branch: !`git branch --show-current`"]
+    shared = write_fixture(syn_root, "shared-syn", claude_only, "metadata:\n  operating-targets: .codex/skills\n")
+    result = run_validate(shared)
+    if result.returncode != 0 or "Claude Code-only body syntax" not in result.stdout \
+            or "$ARGUMENTS" not in result.stdout or "!`git" not in result.stdout:
+        raise SystemExit(f"FAIL Claude-only syntax in a shared skill must warn: {result.stdout}{result.stderr}")
+    claude_skill = write_fixture(syn_root, "claude-syn".replace("claude", "cc"), claude_only)
+    result = run_validate(claude_skill)
+    if result.returncode != 0 or "Claude Code-only" in result.stdout:
+        raise SystemExit(f"FAIL Claude-only syntax must not warn outside shared targets: {result.stdout}")
+
+    # --- improvement 9: TOC judged by content ---
+    toc_root = tmp_root / "toc9"
+    toc_root.mkdir()
+
+    def ref_skill(name, ref_text, extra=""):
+        d = write_fixture(toc_root, name, ["# Fixture", "", "Read [ref](references/ref.md)."], extra)
+        write_files(d, {"references/ref.md": ref_text})
+        return d
+
+    sections = "".join(f"## Part {i}\n\ntext\n\n" for i in range(1, 41))
+    empty = ref_skill("empty-toc", "# R\n\n## Contents\n\n" + sections)
+    result = run_validate(empty)
+    if "no anchor items" not in result.stdout:
+        raise SystemExit(f"FAIL a bare TOC heading must not satisfy T1: {result.stdout}")
+    fixed = run_add_toc(empty / "references" / "ref.md", "--write")
+    result = run_validate(empty)
+    if fixed.returncode != 0 or any(line.startswith("WARN T1 ") for line in result.stdout.splitlines()):
+        raise SystemExit(f"FAIL add-toc --write must replace a bare TOC heading and clear T1: {result.stdout}")
+    if (empty / "references" / "ref.md").read_text(encoding="utf-8").count("## Contents") != 1:
+        raise SystemExit("FAIL add-toc --write must not leave two TOC headings")
+    plain_toc = ref_skill("plain-toc", "# R\n\n## Contents\n\n- Part 1\n- Part 2\n\n" + sections)
+    result = run_validate(plain_toc)
+    if any(line.startswith("WARN T1 ") for line in result.stdout.splitlines()):
+        raise SystemExit(f"FAIL a TOC heading with plain section names must satisfy T1: {result.stdout}")
+    stale_toc = ref_skill("stale-toc", "# R\n\n## Contents\n\n- [Gone](#gone)\n- [Part 1](#part-1)\n\n" + sections)
+    result = run_validate(stale_toc)
+    if "match no heading: #gone" not in result.stdout:
+        raise SystemExit(f"FAIL TOC anchors that match no heading must give T1: {result.stdout}")
+    terms = "# R\n\nSearch terms: alpha, beta, gamma\n\n" + sections
+    terms_codex = ref_skill("terms-codex", terms, "metadata:\n  operating-targets: .codex/skills\n")
+    result = run_validate(terms_codex)
+    if any(line.startswith("WARN T1 ") for line in result.stdout.splitlines()):
+        raise SystemExit(f"FAIL a Search terms line must satisfy T1 for a Codex/shared skill: {result.stdout}")
+    terms_claude = ref_skill("terms-cc", terms)
+    result = run_validate(terms_claude)
+    if not any(line.startswith("WARN T1 ") for line in result.stdout.splitlines()):
+        raise SystemExit(f"FAIL a Search terms line alone must not satisfy T1 outside shared targets: {result.stdout}")
+
+    # --- provider facts date (60 days) ---
+    dated = write_fixture(tmp_root, "dated", ["# Fixture"], description=good_desc)
+    env = dict(os.environ, SKILL_MANAGER_TODAY="2099-01-01")
+    result = subprocess.run([str(validate), str(dated)], text=True, capture_output=True, check=False, env=env)
+    if result.returncode != 0 or "re-check them against the provider docs" not in result.stdout:
+        raise SystemExit(f"FAIL provider facts older than 60 days must warn: {result.stdout}{result.stderr}")
+    checked = re.search(r"^확인 날짜:\s*(\d{4}-\d{2}-\d{2})\s*$", standards, re.M).group(1)
+    env = dict(os.environ, SKILL_MANAGER_TODAY=checked)
+    result = subprocess.run([str(validate), str(dated)], text=True, capture_output=True, check=False, env=env)
+    if result.returncode != 0 or "provider facts" in result.stdout:
+        raise SystemExit(f"FAIL provider facts on their check date must not warn: {result.stdout}")
+
+    # --- CLI wrapper skill (metadata.skill-stub) ---
+    stub_root = tmp_root / "stubs"
+    stub_meta = 'metadata:\n  skill-stub: "1"\n'
+    big_stub = write_fixture(stub_root, "big-stub", ["# Fixture", ""] + ["x" * 99] * 45, stub_meta)
+    result = run_validate(big_stub)
+    if result.returncode == 0 or "over 4096" not in result.stderr:
+        raise SystemExit(f"FAIL skill-stub over 4 KB must fail: {result.stderr}")
+    thin = write_fixture(stub_root, "thin-stub", ["# Fixture", "", "Use the tool."], stub_meta)
+    result = run_validate(thin)
+    guards = [line for line in result.stdout.splitlines() if "skill-stub missing failure guard" in line]
+    if result.returncode != 0 or len(guards) != 4 or "no `<tool> help <command>` step" not in result.stdout:
+        raise SystemExit(f"FAIL skill-stub without help step and guards must give 5 WARNs: {result.stdout}")
+    example = re.search(r"```markdown\n(---\n.*?)\n```", lifecycle.split("## Create a CLI wrapper skill", 1)[1], re.S)
+    if not example:
+        raise SystemExit("FAIL lifecycle.md CLI wrapper section must carry a ```markdown example SKILL.md")
+    acme = stub_root / "acme"
+    acme.mkdir()
+    (acme / "SKILL.md").write_text(example.group(1) + "\n", encoding="utf-8")
+    result = run_validate(acme)
+    if result.returncode != 0 or "skill-stub" in result.stdout:
+        raise SystemExit(f"FAIL lifecycle.md stub example must pass the stub checks: {result.stdout}{result.stderr}")
+    result = run_validate(thin_plain := write_fixture(stub_root, "plain", ["# Fixture"]), "--stub")
+    if "skill-stub missing failure guard" not in result.stdout:
+        raise SystemExit("FAIL --stub must apply the stub checks without metadata")
+
+    # --- scripts/skill prompt: every operation prints its section ---
+    skill_cli = skill_dir / "scripts" / "skill"
+    for op in ["create", "create-cli", "update", "update-external", "review", "test", "disable", "delete"]:
+        result = subprocess.run([str(skill_cli), "prompt", op], text=True, capture_output=True, check=False)
+        lines = result.stdout.rstrip("\n").splitlines()
+        if result.returncode != 0 or not lines or lines[-1] != f"[skill] end of prompt {op}":
+            raise SystemExit(f"FAIL skill prompt {op}: rc={result.returncode} last={lines[-1:] }")
+        if op == "disable" and "skillOverrides" not in result.stdout:
+            raise SystemExit("FAIL skill prompt disable must carry the skillOverrides setting")
+        if op == "create" and "create-cli" not in result.stdout:
+            raise SystemExit("FAIL skill prompt create must point at create-cli")
+    result = subprocess.run([str(skill_cli), "prompt", "bogus"], text=True, capture_output=True, check=False)
+    if result.returncode != 2:
+        raise SystemExit(f"FAIL skill prompt with an unknown operation must exit 2: {result.returncode}")
+
+    # sweep: house skill with a T1 reference fails strict; same skill with UPSTREAM.json passes lenient
+    def t1_skill(root):
+        d = write_fixture(root, "sweep-skill", ["# Fixture", "", "See [ref](ref.md)."])
+        (d / "ref.md").write_text("# Ref\n\n" + "line\n" * 120, encoding="utf-8")
+        return d
+    house_root = tmp_root / "sweep-house"
+    t1_skill(house_root)
+    try:
+        sweep_siblings(house_root)
+    except SystemExit as exc:
+        if "sweep-skill" not in str(exc) or "T1" not in str(exc):
+            raise SystemExit(f"FAIL sweep fixture failed for the wrong reason: {exc}")
+    else:
+        raise SystemExit("FAIL sweep must fail a house skill with a T1 reference")
+    vendored_root = tmp_root / "sweep-vendored"
+    (t1_skill(vendored_root) / "UPSTREAM.json").write_text("{}\n", encoding="utf-8")
+    sweep_siblings(vendored_root)
+
+# --sweep: validate sibling skills wherever this skill is installed.
+if sweep:
+    sweep_siblings(skills_root)
+else:
+    print("sweep: skipped (pass --sweep to validate sibling skills)")
+
+print("PASS skill-manager eval")
+PY
