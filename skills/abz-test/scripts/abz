@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Run options side by side and compare them by rules fixed in advance. See references/spec.md."""
+import argparse, hashlib, json, os, random, re, statistics, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+LIMIT = 45
+SOURCES = {"chars", "lines", "seconds", "number", "match", "judge"}
+KEEP_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_")
+
+
+def stop(message, code=2):
+    print(f"abz: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load(path):
+    try:
+        spec = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        stop(f"cannot read the spec: {error}")
+    need = lambda ok, message: ok or stop(message)
+    need(isinstance(spec, dict), "the spec must be an object")
+    options, cases = spec.get("options"), spec.get("cases")
+    need(isinstance(options, dict) and 2 <= len(options) <= 5, "options: give 2 to 5")
+    need("A" in options, "options: A is the baseline and is required")
+    need(all(re.fullmatch(r"[A-Z]", k) for k in options), "options: name them with one capital letter")
+    need(all(isinstance(o, dict) and isinstance(o.get("text", ""), str) for o in options.values()),
+         "options: each needs an object with a text")
+    need(isinstance(cases, list) and cases, "cases: give at least one")
+    need(all(isinstance(c, dict) and re.fullmatch(r"[\w-]+", str(c.get("id", ""))) and isinstance(c.get("input"), str)
+             for c in cases), "cases: each needs an id (letters, digits, - or _) and an input")
+    need(len({c["id"] for c in cases}) == len(cases), "cases: ids must differ")
+    need(isinstance(spec.get("runs"), int) and spec["runs"] >= 1, "runs: give a whole number")
+    command = spec.get("command")
+    need(isinstance(command, list) and command and all(isinstance(c, str) for c in command),
+         "command: give a list of strings")
+    need(any(p in c for c in command for p in ("{option}", "{option_text}", "{option_file}")),
+         "command: it does not use the option, so every option would be the same")
+    metrics = spec.get("metrics")
+    need(isinstance(metrics, list) and metrics, "metrics: give at least a primary and a guard")
+    for m in metrics:
+        need(m.get("id") and m.get("source") in SOURCES, f"metrics: source must be one of {sorted(SOURCES)}")
+        need(m.get("better") in ("lower", "higher"), f"metric {m['id']}: better must be lower or higher")
+        need(m["source"] != "match" or m.get("pattern"), f"metric {m['id']}: match needs a pattern")
+        need(m["source"] != "judge" or m.get("criterion"), f"metric {m['id']}: judge needs a criterion")
+        need(set(m.get("cases", [])) <= {c["id"] for c in cases}, f"metric {m['id']}: unknown case")
+    main = [m for m in metrics if m.get("primary")]
+    need(len(main) == 1, "metrics: exactly one must be primary")
+    need("min_change" in main[0] or "min_change_abs" in main[0], "primary: set min_change before running")
+    guards = [m for m in metrics if "guard" in m]
+    need(any(not m.get("primary") for m in guards), "metrics: set a guard on something that must not get worse")
+    if main[0]["source"] in ("chars", "lines", "seconds"):
+        need(any(m["source"] in ("judge", "match", "number") for m in guards),
+             "a size or time primary needs a guard that measures quality")
+    return spec
+
+
+def folder(path):
+    return Path(path).resolve().parent / "out"
+
+
+def digest(spec):
+    return hashlib.sha256(json.dumps({k: v for k, v in spec.items() if k != "runs"}, sort_keys=True).encode()).hexdigest()
+
+
+def child_env():
+    """A nested agent must not think it is part of this session."""
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "CODEX_")) or k.startswith(KEEP_ENV) or k == "CODEX_HOME"}
+
+
+def cells(spec, runs):
+    jobs = [(o, c["id"], n) for n in range(runs) for c in spec["cases"] for o in spec["options"]]
+    # Shuffled so that a slow or busy period does not hit one option only.
+    random.Random(7).shuffle(jobs)
+    return sorted(jobs, key=lambda j: j[2])
+
+
+def plan(spec, runs):
+    total = len(cells(spec, runs))
+    main = next(m for m in spec["metrics"] if m.get("primary"))
+    print(f"{len(spec['options'])} options x {len(spec['cases'])} cases x {runs} runs = {total} runs")
+    print(f"primary: {main['id']} ({main['better']} is better)")
+    print("guards: " + ", ".join(m["id"] for m in spec["metrics"] if "guard" in m))
+    if len(spec["cases"]) < 2:
+        print("note: one case only shows what happens on that case")
+    if runs < 4:
+        print("note: with fewer than 4 runs per case a real difference is rarely confirmed")
+    return total
+
+
+def run(args, spec):
+    runs = args.runs or spec["runs"]
+    total = plan(spec, runs)
+    if total > args.max_runs:
+        stop(f"{total} runs is over the limit of {args.max_runs}; ask the user, then pass --max-runs")
+    out = folder(args.spec)
+    lock = out / "spec.sha256"
+    if lock.exists() and lock.read_text() != digest(spec):
+        stop("spec changed after running; move out/ away or use a new folder, and say why")
+    (out / "runs").mkdir(parents=True, exist_ok=True)
+    (out / "options").mkdir(exist_ok=True)
+    lock.write_text(digest(spec))
+    for name, option in spec["options"].items():
+        (out / "options" / f"{name}.txt").write_text(option.get("text", ""), encoding="utf-8")
+    inputs = {c["id"]: c["input"] for c in spec["cases"]}
+    env = child_env()
+
+    def one(job):
+        option, case, n = job
+        file = out / "runs" / f"{option}.{case}.{n}.json"
+        if file.exists():
+            return None
+        values = {"{input}": inputs[case], "{option}": option, "{case}": case,
+                  "{option_text}": spec["options"][option].get("text", ""),
+                  "{option_file}": str(out / "options" / f"{option}.txt")}
+        # One pass, so that a placeholder inside the input stays as it is.
+        fill = lambda part: re.sub(r"\{(?:input|option_text|option_file|option|case)\}", lambda m: values[m[0]], part)
+        with tempfile.TemporaryDirectory(prefix="abz-") as empty:
+            started = time.monotonic()
+            try:
+                done = subprocess.run([fill(p) for p in spec["command"]], cwd=spec.get("cwd") or empty, env=env,
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", timeout=spec.get("timeout", 180))
+            except subprocess.TimeoutExpired:
+                return f"{option}.{case}.{n}: timed out"
+            except OSError as error:
+                return f"{option}.{case}.{n}: {error}"
+            seconds = time.monotonic() - started
+        if done.returncode or not done.stdout.strip():
+            return f"{option}.{case}.{n}: exit {done.returncode} {(done.stderr or done.stdout).strip()[:300]}"
+        part = file.with_suffix(".part")
+        part.write_text(json.dumps({"output": done.stdout, "seconds": seconds}, ensure_ascii=False), encoding="utf-8")
+        part.replace(file)
+        return None
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        errors = [e for e in pool.map(one, cells(spec, runs)) if e]
+    print(f"done: {total - len(errors)} of {total}  {out / 'runs'}")
+    for error in errors[:5]:
+        print(f"failed: {error}", file=sys.stderr)
+    sys.exit(1 if errors else 0)
+
+
+def results(args, spec):
+    out = folder(args.spec)
+    lock = out / "spec.sha256"
+    if not lock.exists():
+        stop("nothing has been run yet")
+    if lock.read_text() != digest(spec):
+        stop("spec changed after running; move out/ away or use a new folder, and say why")
+    found = {}
+    for option, case, n in cells(spec, spec["runs"]):
+        file = out / "runs" / f"{option}.{case}.{n}.json"
+        if not file.exists():
+            stop(f"missing run {option}.{case}.{n}; run again first", 1)
+        found[(option, case, n)] = json.loads(file.read_text(encoding="utf-8"))
+    return out, found
+
+
+def blind(args, spec):
+    out, found = results(args, spec)
+    if (out / "key.json").exists():
+        stop("already blinded; keep one key for one set of scores")
+    keys = list(found)
+    random.SystemRandom().shuffle(keys)
+    (out / "blind").mkdir(exist_ok=True)
+    inputs = {c["id"]: c["input"] for c in spec["cases"]}
+    key = {}
+    for index, cell in enumerate(keys, 1):
+        code = f"r{index:02d}"
+        key[code] = list(cell)
+        (out / "blind" / f"{code}.md").write_text(
+            f"# Input\n\n{inputs[cell[1]]}\n\n# Output\n\n{found[cell]['output']}\n", encoding="utf-8")
+    (out / "key.json").write_text(json.dumps(key))
+    print(f"{len(key)} files in {out / 'blind'}")
+    for m in spec["metrics"]:
+        if m["source"] == "judge":
+            print(f"score {m['id']}: {m['criterion']}")
+    print(f"write {out / 'scores.json'}: {{\"r01\": {{\"<metric>\": <number>}}, ...}}")
+
+
+def value(metric, cell, record, scores):
+    text = record["output"].strip()
+    source = metric["source"]
+    if source == "chars":
+        return len(text)
+    if source == "lines":
+        return len([l for l in text.splitlines() if l.strip()])
+    if source == "seconds":
+        return record["seconds"]
+    if source == "match":
+        return float(bool(re.search(metric["pattern"], text, re.M)))
+    if source == "number":
+        numbers = re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", text)
+        return float(numbers[-1]) if numbers else stop(f"no number in the output of {cell}", 1)
+    try:
+        return float(scores[cell][metric["id"]])
+    except (KeyError, TypeError, ValueError):
+        stop(f"scores.json has no {metric['id']} for some outputs", 1)
+
+
+def mean_gap(base, other):
+    return statistics.fmean(statistics.fmean(other[c]) - statistics.fmean(base[c]) for c in base)
+
+
+def permutation(base, other, rounds=10000):
+    rng = random.Random(7)
+    seen = abs(mean_gap(base, other))
+    pools = {c: base[c] + other[c] for c in base}
+    hits = 0
+    for _ in range(rounds):
+        a, b = {}, {}
+        for c, pool in pools.items():
+            rng.shuffle(pool)
+            a[c], b[c] = pool[:len(base[c])], pool[len(base[c]):]
+        hits += abs(mean_gap(a, b)) >= seen - 1e-12
+    return (hits + 1) / (rounds + 1)
+
+
+def report(args, spec):
+    out, found = results(args, spec)
+    scores = {}
+    if any(m["source"] == "judge" for m in spec["metrics"]):
+        try:
+            key = json.loads((out / "key.json").read_text())
+            scores = {tuple(key[code]): s for code, s in json.loads((out / "scores.json").read_text()).items()}
+        except (OSError, ValueError, KeyError) as error:
+            stop(f"judge scores are not ready: {error}", 1)
+    table = {}
+    for m in spec["metrics"]:
+        ids = m.get("cases") or [c["id"] for c in spec["cases"]]
+        table[m["id"]] = {o: {c: [value(m, (o, c, n), found[(o, c, n)], scores) for n in range(spec["runs"])]
+                              for c in ids} for o in spec["options"]}
+    show = lambda v: f"{v:,.0f}" if abs(v) >= 100 else f"{v:.2f}".rstrip("0").rstrip(".")
+    print(f"# {spec.get('question', 'Comparison')}\n")
+    print("Median of each case (lowest to highest).\n")
+    names = [f"{o}: {v.get('label', o)}" for o, v in spec["options"].items()]
+    print("| metric | case | " + " | ".join(names) + " |")
+    print("| --- | --- |" + " --- |" * len(names))
+    for m in spec["metrics"]:
+        for case in table[m["id"]]["A"]:
+            row = [table[m["id"]][o][case] for o in spec["options"]]
+            print(f"| {m['id']} | {case} | " + " | ".join(
+                f"{show(statistics.median(r))} ({show(min(r))} to {show(max(r))})" for r in row) + " |")
+    main = next(m for m in spec["metrics"] if m.get("primary"))
+    others = [o for o in spec["options"] if o != "A"]
+    limit = 0.05 / len(others)
+    print("\n## Against A\n")
+    for o in others:
+        base, other = table[main["id"]]["A"], table[main["id"]][o]
+        gap = mean_gap(base, other)
+        level = statistics.fmean(statistics.fmean(v) for v in base.values())
+        gain = gap if main["better"] == "higher" else -gap
+        need = main["min_change_abs"] if "min_change_abs" in main else main["min_change"] * abs(level)
+        p = permutation(base, other)
+        broken = []
+        for m in spec["metrics"]:
+            if "guard" in m:
+                loss = mean_gap(table[m["id"]]["A"], table[m["id"]][o]) * (-1 if m["better"] == "higher" else 1)
+                if loss > m["guard"]:
+                    broken.append(f"{m['id']} worse by {show(loss)} (limit {show(m['guard'])})")
+        if p < limit and gain >= need > 0:
+            verdict = "better"
+        elif p < limit and -gain >= need > 0:
+            verdict = "worse"
+        else:
+            verdict = "no clear difference"
+        change = f"{gap / level:+.0%}" if level else show(gap)
+        print(f"- {o}: {verdict} on {main['id']} ({change}, p={p:.4f}, needs p<{limit:.3f}).", end=" ")
+        print("GUARD BROKEN: " + "; ".join(broken) if broken else "Guards held.")
+    print(f"\n{len(found)} runs, {len(spec['cases'])} cases.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="abz", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("plan", "check the spec and count runs"), ("run", "run what is missing"),
+                       ("blind", "make shuffled files for the judge"), ("report", "compare against A")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("spec")
+        if name in ("plan", "run"):
+            p.add_argument("--runs", type=int, help="runs per option and case, instead of the spec's")
+        if name == "run":
+            p.add_argument("--jobs", type=int, default=6, choices=range(1, 11), metavar="1-10",
+                           help="at the same time; use 1 when measuring time")
+            p.add_argument("--max-runs", type=int, default=LIMIT)
+    args = parser.parse_args()
+    spec = load(args.spec)
+    if args.command == "plan":
+        plan(spec, args.runs or spec["runs"])
+    else:
+        {"run": run, "blind": blind, "report": report}[args.command](args, spec)
+
+
+if __name__ == "__main__":
+    main()

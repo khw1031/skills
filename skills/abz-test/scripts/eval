@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Checks abz with commands whose right answer is known. No model, no network. About 10 seconds."""
+import json, subprocess, sys, tempfile
+from pathlib import Path
+
+ABZ = str(Path(__file__).with_name("abz"))
+FAILED = []
+NOISY = ("import random,sys;o=sys.argv[1];r=random.SystemRandom();"
+         "print({'A':100,'B':60,'C':100}[o]+r.uniform(-5,5))")
+
+
+def abz(*args):
+    done = subprocess.run([sys.executable, ABZ, *map(str, args)], capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+def check(name, ok, seen=""):
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        FAILED.append(name)
+        print("     " + str(seen).strip()[-600:])
+
+
+def spec(**change):
+    base = {"question": "q", "options": {"A": {"text": "a"}, "B": {"text": "b"}, "C": {"text": "c"}},
+            "cases": [{"id": "one", "input": "{case} stays"}, {"id": "two", "input": "x"}], "runs": 6,
+            "command": [sys.executable, "-c", NOISY, "{option}"],
+            "metrics": [{"id": "n", "source": "number", "better": "lower", "primary": True, "min_change": 0.1},
+                        {"id": "ok", "source": "match", "pattern": r"\d", "better": "higher", "guard": 0}]}
+    return {**base, **change}
+
+
+def place(data):
+    path = Path(tempfile.mkdtemp(prefix="abz-eval-")) / "spec.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+path = place(spec())
+code, text = abz("report", path)
+check("report before run is refused", code == 2, text)
+code, text = abz("run", path)
+check("run finishes", code == 0 and "36 of 36" in text, text)
+code, text = abz("report", path)
+check("finds a real difference", code == 0 and "- B: better" in text and "Guards held" in text, text)
+check("finds no difference where there is none", "- C: no clear difference" in text, text)
+path.write_text(json.dumps(spec(cases=[{"id": "one", "input": "new"}, {"id": "two", "input": "x"}])))
+code, text = abz("report", path)
+check("changed rules are refused", code == 2 and "spec changed" in text, text)
+
+worse = [{"id": "n", "source": "number", "better": "lower", "primary": True, "min_change": 0.1},
+         {"id": "hundred", "source": "match", "pattern": r"^(9\d|10\d)", "better": "higher", "guard": 0.2}]
+path = place(spec(metrics=worse))
+abz("run", path)
+code, text = abz("report", path)
+check("a broken guard is shown", "GUARD BROKEN: hundred" in text, text)
+
+judged = [{"id": "chars", "source": "chars", "better": "lower", "primary": True, "min_change": 0.1},
+          {"id": "good", "source": "judge", "better": "higher", "guard": 1, "criterion": "0-10"}]
+path = place(spec(metrics=judged, runs=2, command=[sys.executable, "-c", "import sys;print(sys.argv[1])", "{input}{option_text}"]))
+abz("run", path)
+code, text = abz("report", path)
+check("missing scores are refused", code == 1 and "not ready" in text, text)
+abz("blind", path)
+out = path.parent / "out"
+files = sorted((out / "blind").glob("*.md"))
+check("blind files do not name the option", len(files) == 12 and not any("option" in f.read_text().lower() for f in files))
+check("a placeholder inside the input is left alone", any("{case} stays" in f.read_text().split("# Output")[1] for f in files))
+(out / "scores.json").write_text(json.dumps({f.stem: {"good": 5} for f in files}))
+code, text = abz("report", path)
+check("scores are joined", code == 0 and "| good | one |" in text, text)
+check("a second key is refused", abz("blind", path)[0] == 2)
+
+code, text = abz("run", place(spec(runs=20)))
+check("too many runs need consent", code == 2 and "over the limit" in text, text)
+code, text = abz("run", place(spec(runs=1, command=[sys.executable, "-c", "raise SystemExit(3)", "{option}"])))
+check("failed runs are reported", code == 1 and "exit 3" in text, text)
+only = [{"id": "chars", "source": "chars", "better": "lower", "primary": True, "min_change": 0.1},
+        {"id": "s", "source": "seconds", "better": "lower", "guard": 1}]
+for name, change in {"size without a quality guard": {"metrics": only}, "no guard": {"metrics": only[:1]},
+                     "option not used": {"command": ["true"]}, "no baseline": {"options": {"B": {}, "C": {}}}}.items():
+    code, text = abz("plan", place(spec(**change)))
+    check(f"refused: {name}", code == 2, text)
+
+print(f"\n{'FAILED ' + str(len(FAILED)) if FAILED else 'all passed'}")
+sys.exit(bool(FAILED))
