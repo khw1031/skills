@@ -1,14 +1,17 @@
 # Spec format
 
-`spec.json` sits in an empty working folder outside any repository. Results go to
-`out/` next to it. Do not put secrets or customer data in it.
+A spec sits in an empty working folder outside any repository. `spec.json` writes
+to `out/`, any other name to `out-<name>/`, so `screen.json` and `final.json` can
+share a folder. Do not put secrets or customer data in them.
 
 ```json
 {
+  "stage": "final",
+  "after": "screen.json",
   "question": "Does naming the principle change the answers?",
   "options": {
-    "A": {"label": "current rule", "text": "You are a coding agent."},
-    "B": {"label": "rule plus one line", "text": "You are a coding agent. Prefer the simplest fix."}
+    "A": {"label": "current rule", "direction": "now", "text": "You are a coding agent."},
+    "B": {"label": "rule plus one line", "direction": "user", "text": "You are a coding agent. Prefer the simplest fix."}
   },
   "cases": [
     {"id": "retry", "input": "Add a retry to this function: ..."},
@@ -29,9 +32,11 @@
 
 | Field | Meaning |
 | --- | --- |
-| `options` | 2 to 5. `A` is required and is the baseline. `text` is written to a file for that option |
+| `stage` | `screen` (up to 26 options, `rank`) or `final` (up to 5, `report`). Default `final` |
+| `after` | In a final, the screening spec. Its cases may not be used again. Leave out in a quick comparison |
+| `options` | Named A to Z. `A` is required and is the baseline. `direction` says which route it came from. `text` is written to a file for that option |
 | `cases` | Realistic inputs, 2 or more. One case only shows what happens on that case |
-| `runs` | Runs per option and case. 5 is a reasonable start for model output, 10 or more for timing |
+| `runs` | Runs per option and case. 1 or 2 when screening. In a final 5 is a reasonable start for model output, 10 or more for timing |
 | `command` | An argument list, run without a shell in an empty folder. `{input}`, `{option}`, `{option_text}`, `{option_file}`, `{case}` are replaced |
 | `timeout` | Seconds per run. Default 180 |
 | `cwd` | Fixed folder to run in, when the command needs one. Runs share it, so they must not write there |
@@ -57,9 +62,9 @@ Do not let the option's own text into the criterion: a judge told to reward
 
 ## Judging
 
-`scripts/abz blind` writes shuffled `out/blind/<code>.md` files, each with the
-input and the output, and `out/key.json`, which the judge must not open.
-`out/scores.json` maps every code to its scores: `{"r07": {"correct": 8}}`.
+`scripts/abz blind` writes shuffled `blind/<code>.md` files in the output folder, each with the
+input and the output, and `key.json`, which the judge must not open.
+`scores.json` maps every code to its scores: `{"r07": {"correct": 8}}`.
 
 ## How the verdict is made
 
@@ -71,3 +76,14 @@ cannot reach that.
 
 Guards compare means and have no significance test, so a small loss close to the
 limit may be noise in either direction. Name it in the answer.
+
+## Why two stages
+
+Choosing the best of many also chooses the luckiest, so the winner of a screening
+looks better than it is. New cases in the final remove that. Spreading runs over
+options that differ in kind finds better winners than repeating a few similar ones.
+
+Sources: Hyperband and successive halving (arXiv 1502.07943, 1603.06560); planning
+distinct directions before generating (arXiv 2605.30150); idea fixation in language
+models (arXiv 2602.20408); keeping options with different strengths and combining
+them (arXiv 2507.19457).

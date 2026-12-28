@@ -82,5 +82,22 @@ for name, change in {"size without a quality guard": {"metrics": only}, "no guar
     code, text = abz("plan", place(spec(**change)))
     check(f"refused: {name}", code == 2, text)
 
+many = {chr(65 + i): {"text": "x", "direction": f"d{i}"} for i in range(12)}
+ranker = "import sys;print(100-ord(sys.argv[1]))"
+screen = spec(stage="screen", options=many, runs=1, command=[sys.executable, "-c", ranker, "{option}"])
+folder = Path(tempfile.mkdtemp(prefix="abz-eval-"))
+(folder / "screen.json").write_text(json.dumps(screen))
+code, text = abz("run", folder / "screen.json")
+check("screening takes many options", code == 0 and "24 of 24" in text, text)
+code, text = abz("rank", folder / "screen.json")
+check("screening puts the best first", code == 0 and text.splitlines()[2].startswith("| L:") and "no conclusion" in text, text)
+check("screening gives no verdict", abz("report", folder / "screen.json")[0] == 2)
+(folder / "final.json").write_text(json.dumps(spec(after="screen.json")))
+code, text = abz("plan", folder / "final.json")
+check("a final may not reuse screening cases", code == 2 and "did not use" in text, text)
+(folder / "final.json").write_text(json.dumps(spec(after="screen.json", cases=[{"id": "new", "input": "n"}, {"id": "two", "input": "m"}])))
+check("a final with new cases is accepted", abz("run", folder / "final.json")[0] == 0 and (folder / "out-final").is_dir())
+check("a final takes at most five", abz("plan", place(spec(options=many)))[0] == 2)
+
 print(f"\n{'FAILED ' + str(len(FAILED)) if FAILED else 'all passed'}")
 sys.exit(bool(FAILED))

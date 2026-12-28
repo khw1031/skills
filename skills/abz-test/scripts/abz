@@ -4,7 +4,7 @@ import argparse, hashlib, json, os, random, re, statistics, subprocess, sys, tem
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-LIMIT = 45
+LIMIT = 60
 SOURCES = {"chars", "lines", "seconds", "number", "match", "judge"}
 KEEP_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_")
 
@@ -22,7 +22,10 @@ def load(path):
     need = lambda ok, message: ok or stop(message)
     need(isinstance(spec, dict), "the spec must be an object")
     options, cases = spec.get("options"), spec.get("cases")
-    need(isinstance(options, dict) and 2 <= len(options) <= 5, "options: give 2 to 5")
+    stage = spec.get("stage", "final")
+    need(stage in ("screen", "final"), "stage: screen or final")
+    most = 26 if stage == "screen" else 5
+    need(isinstance(options, dict) and 2 <= len(options) <= most, f"options: give 2 to {most} in the {stage}")
     need("A" in options, "options: A is the baseline and is required")
     need(all(re.fullmatch(r"[A-Z]", k) for k in options), "options: name them with one capital letter")
     need(all(isinstance(o, dict) and isinstance(o.get("text", ""), str) for o in options.values()),
@@ -53,11 +56,19 @@ def load(path):
     if main[0]["source"] in ("chars", "lines", "seconds"):
         need(any(m["source"] in ("judge", "match", "number") for m in guards),
              "a size or time primary needs a guard that measures quality")
+    if spec.get("after"):
+        try:
+            earlier = json.loads((Path(path).resolve().parent / spec["after"]).read_text(encoding="utf-8"))
+            used = {c["input"].strip() for c in earlier["cases"]}
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            stop(f"after: cannot read the screening spec: {error}")
+        need(not used & {c["input"].strip() for c in cases}, "cases: the final needs cases that screening did not use")
     return spec
 
 
 def folder(path):
-    return Path(path).resolve().parent / "out"
+    path = Path(path).resolve()
+    return path.parent / ("out" if path.stem == "spec" else f"out-{path.stem}")
 
 
 def digest(spec):
@@ -85,7 +96,7 @@ def plan(spec, runs):
     print("guards: " + ", ".join(m["id"] for m in spec["metrics"] if "guard" in m))
     if len(spec["cases"]) < 2:
         print("note: one case only shows what happens on that case")
-    if runs < 4:
+    if runs < 4 and spec.get("stage") != "screen":
         print("note: with fewer than 4 runs per case a real difference is rarely confirmed")
     return total
 
@@ -219,7 +230,7 @@ def permutation(base, other, rounds=10000):
     return (hits + 1) / (rounds + 1)
 
 
-def report(args, spec):
+def measure(args, spec):
     out, found = results(args, spec)
     scores = {}
     if any(m["source"] == "judge" for m in spec["metrics"]):
@@ -233,7 +244,46 @@ def report(args, spec):
         ids = m.get("cases") or [c["id"] for c in spec["cases"]]
         table[m["id"]] = {o: {c: [value(m, (o, c, n), found[(o, c, n)], scores) for n in range(spec["runs"])]
                               for c in ids} for o in spec["options"]}
-    show = lambda v: f"{v:,.0f}" if abs(v) >= 100 else f"{v:.2f}".rstrip("0").rstrip(".")
+    return found, table
+
+
+def losses(spec, table, option):
+    """Guards this option breaks against A."""
+    broken = []
+    for m in spec["metrics"]:
+        if "guard" in m:
+            loss = mean_gap(table[m["id"]]["A"], table[m["id"]][option]) * (-1 if m["better"] == "higher" else 1)
+            if loss > m["guard"]:
+                broken.append(f"{m['id']} worse by {show(loss)} (limit {show(m['guard'])})")
+    return broken
+
+
+def show(v):
+    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+def rank(args, spec):
+    if spec.get("stage") != "screen":
+        stop("rank is for a spec with stage screen; use report for the final")
+    found, table = measure(args, spec)
+    average = lambda m, o: statistics.fmean(statistics.fmean(v) for v in table[m["id"]][o].values())
+    main = next(m for m in spec["metrics"] if m.get("primary"))
+    broken = {o: losses(spec, table, o) for o in spec["options"]}
+    order = sorted(spec["options"], key=lambda o: (bool(broken[o]), average(main, o) * (1 if main["better"] == "lower" else -1)))
+    print("| option | direction | " + " | ".join(m["id"] for m in spec["metrics"]) + " | guards |")
+    print("| --- | --- |" + " --- |" * (len(spec["metrics"]) + 1))
+    for o in order:
+        v = spec["options"][o]
+        print(f"| {o}: {v.get('label', o)} | {v.get('direction', '')} | "
+              + " | ".join(show(average(m, o)) for m in spec["metrics"]) + f" | {'; '.join(broken[o]) or 'held'} |")
+    print(f"\n{len(found)} runs. Screening only: no conclusion. Take three from different directions, A, "
+          "and the user's proposal to a final with new cases.")
+
+
+def report(args, spec):
+    if spec.get("stage") == "screen":
+        stop("report is for the final; use rank for screening")
+    found, table = measure(args, spec)
     print(f"# {spec.get('question', 'Comparison')}\n")
     print("Median of each case (lowest to highest).\n")
     names = [f"{o}: {v.get('label', o)}" for o, v in spec["options"].items()]
@@ -255,12 +305,7 @@ def report(args, spec):
         gain = gap if main["better"] == "higher" else -gap
         need = main["min_change_abs"] if "min_change_abs" in main else main["min_change"] * abs(level)
         p = permutation(base, other)
-        broken = []
-        for m in spec["metrics"]:
-            if "guard" in m:
-                loss = mean_gap(table[m["id"]]["A"], table[m["id"]][o]) * (-1 if m["better"] == "higher" else 1)
-                if loss > m["guard"]:
-                    broken.append(f"{m['id']} worse by {show(loss)} (limit {show(m['guard'])})")
+        broken = losses(spec, table, o)
         if p < limit and gain >= need > 0:
             verdict = "better"
         elif p < limit and -gain >= need > 0:
@@ -277,7 +322,8 @@ def main():
     parser = argparse.ArgumentParser(prog="abz", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in (("plan", "check the spec and count runs"), ("run", "run what is missing"),
-                       ("blind", "make shuffled files for the judge"), ("report", "compare against A")):
+                       ("blind", "make shuffled files for the judge"), ("rank", "order a screening"),
+                       ("report", "compare the final against A")):
         p = sub.add_parser(name, help=text)
         p.add_argument("spec")
         if name in ("plan", "run"):
@@ -291,7 +337,7 @@ def main():
     if args.command == "plan":
         plan(spec, args.runs or spec["runs"])
     else:
-        {"run": run, "blind": blind, "report": report}[args.command](args, spec)
+        {"run": run, "blind": blind, "rank": rank, "report": report}[args.command](args, spec)
 
 
 if __name__ == "__main__":
