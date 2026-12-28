@@ -32,7 +32,7 @@ const COMMANDS = {
   'wiki-gate': {
     module: './lib/wiki.mjs',
     handler: 'wikiGate',
-    summary: '제안 전 게이트: topic/scope에 걸린 결정 제약을 반환한다 (exit 3 = 제약 있음).',
+    summary: '화면을 만들기 전 게이트: topic/scope에 걸린 결정 제약을 반환하고 (exit 3 = 제약 있음), rules.md가 있으면 알린다.',
     usage: 'wiki-gate --target PATH --topic TOPIC [--scope DOTTED ...] [--json]',
   },
   'ref-add': {
@@ -44,7 +44,7 @@ const COMMANDS = {
   'wiki-propose': {
     module: './lib/wiki.mjs',
     handler: 'wikiPropose',
-    summary: '옵션(넓은 1라운드 4~6개 · 좁힘 2라운드나 열거형 주제 2~3개)을 proposed 상태로 기록한다. 2라운드는 --narrows로 1라운드를 잇는다.',
+    summary: '여러 안을 낼 때 옵션(2개 이상, 보통 3~4개)을 proposed 상태로 기록한다. 사용자가 더 좁혀 달라고 하면 --narrows로 앞 제안을 잇는다.',
     usage: 'wiki-propose --target PATH --topic TOPIC --question Q --option a=FILE ... [--narrows ID --picked a [--picked c] [--narrow-note TEXT]] [--scope DOTTED ...] [--supersedes ID] [--write]',
   },
   'wiki-decide': {

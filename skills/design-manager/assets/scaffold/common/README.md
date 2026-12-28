@@ -10,6 +10,7 @@ Scaffolded by `design-manager`. Structure:
   consuming `var(--ds-*)` tokens. Same role → same component.
 - `src/index.ts` — public barrel.
 
-Direction changes (color mode, type scale, density, primitives) are recorded as
-`design-wiki/` decisions before they land here. This package materializes
-decided direction; it does not decide it.
+Direction (color mode, type scale, density, primitives) is recorded in
+`design-wiki/`: decisions a person made, rules from their corrections, and
+situation records for what an agent picked. This package materializes that
+direction; it never overrides a decided one.

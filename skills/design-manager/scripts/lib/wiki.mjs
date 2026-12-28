@@ -72,6 +72,19 @@ function resolveWiki(args) {
   return { target, wikiDir: wikiDirOf(target) };
 }
 
+// rulesFile — { path, lines } for design-wiki/rules.md, or null when absent.
+// The path is relative to the target root.
+function rulesFile(wikiDir) {
+  const text = readTextSafe(path.join(wikiDir, 'rules.md'), null);
+  if (text === null) return null;
+  const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
+  return { path: 'design-wiki/rules.md', lines };
+}
+
+function rulesLine(rules) {
+  return `read ${rules.path} (${rules.lines} line(s)) and follow it before building.`;
+}
+
 function decisionsDir(wikiDir) {
   return path.join(wikiDir, 'decisions');
 }
@@ -207,9 +220,16 @@ export async function wikiGate(args) {
     return recScopes.some((sc) => scopes.some((s) => segShare(sc, s)));
   });
 
+  // rules.md holds what the user corrected before. Point at it; never gate on it.
+  const rules = rulesFile(wikiDir);
+  const extra = rules ? { rules } : {};
+
   if (constraints.length === 0) {
-    if (args.json) out(JSON.stringify({ topic, scopes, constraints: [] }, null, 2));
-    else out(`no constraints for topic=${topic}.`);
+    if (args.json) out(JSON.stringify({ topic, scopes, constraints: [], ...extra }, null, 2));
+    else {
+      out(`no constraints for topic=${topic}.`);
+      if (rules) out(rulesLine(rules));
+    }
     return EXIT.OK;
   }
 
@@ -222,13 +242,14 @@ export async function wikiGate(args) {
     decidedAt: r.decidedAt ?? null,
   }));
   if (args.json) {
-    out(JSON.stringify({ topic, scopes, constraints: payload }, null, 2));
+    out(JSON.stringify({ topic, scopes, constraints: payload, ...extra }, null, 2));
   } else {
     out(JSON.stringify({ topic, scopes, constraints: payload }));
     out(`${constraints.length} active constraint(s) — comply and cite, or --supersedes:`);
     for (const r of payload) {
       out(`  ${r.id}: topic=${r.topic} chose "${r.chosen}" — ${r.reason ?? '(no reason)'}`);
     }
+    if (rules) out(rulesLine(rules));
   }
   return EXIT.GATE;
 }
@@ -321,7 +342,7 @@ export async function wikiPropose(args) {
     parsed.push({ id: raw.slice(0, eq).trim(), file: raw.slice(eq + 1).trim() });
   }
   // The script floor is 2: an enumerated topic may have only 2-3 real values.
-  // The 4~6 wide round is a procedure rule (proposal-procedure.md), not a CLI one.
+  // When and how many options to show is a procedure rule (proposal-procedure.md).
   if (parsed.length < 2) {
     err('wiki-propose requires at least 2 options (--option a=FILE --option b=FILE).');
     return EXIT.VALIDATION;
