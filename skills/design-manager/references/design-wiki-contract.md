@@ -1,9 +1,10 @@
 # design-wiki-contract — 결정 원장 계약
 
-design-wiki는 대상 프로젝트 안에서 **디자인 방향 결정**을 사람이 검토·추적할 수 있는 형태로
-보관하는 공간이다. 각 결정은 제시된 옵션(HTML 와이어프레임 근거), 선택, 이유, 출처를 함께
-기록하며, 이후의 모든 제안은 먼저 이 원장을 조회해 기존 결정에 의해 gate된다. 이 문서는 그
-파일 레이아웃, 스키마, exit code, append-only·supersession 규칙, gate 의미를 정의한다.
+design-wiki는 대상 프로젝트 안에서 **디자인 방향**을 사람이 검토·추적할 수 있는 형태로 보관하는
+공간이다. 셋을 나눠 담는다: 사용자가 고른 **결정**(`decisions/`), 사용자가 고친 것에서 나온
+**규칙**(`rules.md`), 에이전트가 고른 안의 **상황 기록**(`patterns/`). 화면을 만들기 전에 먼저 이것을
+조회하고, 확정 결정은 이후의 작업을 gate한다. 이 문서는 파일 레이아웃, 스키마, exit code,
+append-only·supersession 규칙, gate 의미를 정의한다.
 
 ## TOC
 
@@ -11,6 +12,8 @@ design-wiki는 대상 프로젝트 안에서 **디자인 방향 결정**을 사�
 - [레이아웃](#레이아웃)
 - [decision.json 스키마](#decisionjson-스키마)
 - [topic taxonomy](#topic-taxonomy)
+- [규칙 (rules.md)](#규칙-rulesmd)
+- [상황 기록 (patterns/)](#상황-기록-patterns)
 - [references.jsonl](#referencesjsonl)
 - [tokens.json (DTCG)](#tokensjson-dtcg)
 - [append-only와 supersession](#append-only와-supersession)
@@ -31,12 +34,15 @@ design-wiki/
   detection.json                 # 마지막 detect --write 스냅샷 (파생, 재생성 가능)
   references.jsonl               # append-only 수집 레퍼런스 (link + interpretation)
   tokens.json                    # 라이브러리가 materialize하는 DTCG 토큰
+  rules.md                       # 사용자가 고치거나 버린 것에서 나온 규칙 (한 줄에 하나)
+  patterns/
+    <situation>.md               # 상황 기록: 에이전트가 고른 안과 까닭 (상황 하나에 파일 하나)
   decisions/
     001-library-form/
       decision.json              # 기계가독 결정 레코드
       README.md                  # 사람이 읽는 산문: 질문·옵션·선택·이유
       options/
-        a.html … f.html          # 자기완결 wireframe (inline CSS, 외부 URL 없음)
+        a.html … d.html          # 자기완결 wireframe (inline CSS, 외부 URL 없음)
       compare.html               # wiki-view 출력: 모든 옵션 나란히 비교 (파생)
   index.html                     # wiki-view 출력 (파생, 상대 링크만)
 ```
@@ -67,7 +73,7 @@ schemaVersion 1. top-level 필드:
 | `decidedAt` | string\|null | ISO 시각, decide 시 설정 |
 | `supersedes` | string\|null | 이 레코드가 대체하는 이전 결정 id |
 | `supersededBy` | string\|null | 이 레코드를 대체한 이후 결정 id |
-| `narrows` | object\|null | 2라운드 레코드만: `{ decision, picked[], note }` — 좁힌 1라운드 id, 거기서 사람이 고른·섞은 option id, 사람이 말한 섞는 방법(없으면 null). 이 필드가 없는 이전 레코드는 null과 같다 |
+| `narrows` | object\|null | 좁힌 레코드만: `{ decision, picked[], note }` — 좁혀진 앞 레코드 id, 거기서 사람이 고른·섞은 option id, 사람이 말한 섞는 방법(없으면 null). 이 필드가 없는 이전 레코드는 null과 같다 |
 | `provenance` | object | `{ designInputs[], references[] }` |
 | `recordSha256` | string | 아래 규칙으로 계산한 무결성 해시 |
 
@@ -75,7 +81,7 @@ schemaVersion 1. top-level 필드:
 
 | field | 설명 |
 | --- | --- |
-| `id` | 소문자 kebab 토큰 — 보통 `a`…`f`, 열거형 주제는 값 자체(예 `in-app-module`) 가능. 중복 불가 |
+| `id` | 소문자 kebab 토큰 — 보통 `a`…`d`, 열거형 주제는 값 자체(예 `in-app-module`) 가능. 중복 불가 |
 | `title` | 옵션 제목 |
 | `wireframe` | 상대 경로 `options/a.html` |
 | `wireframeSha256` | 해당 wireframe 파일의 sha256 |
@@ -91,6 +97,36 @@ schemaVersion 1. top-level 필드:
 문서화된 시작 taxonomy이며 강제는 아니다(새 topic은 kebab로 추가 가능):
 `library-form`, `style-adapter`, `color-mode`, `type-scale`, `spacing-density`,
 `radius-elevation`, `component-primitives`, `layout-shell`, `motion`.
+
+## 규칙 (rules.md)
+
+사용자가 화면을 고치라고 하거나 버리면 한 줄을 더한다. 날짜, 규칙, 사용자의 말, 맞는 범위를 적는다.
+
+```
+- 2026-01-15 · 목록의 삭제는 확인 창 대신 되돌리기로 한다 · "매번 물어보지 마" · 범위: 모든 목록 화면
+```
+
+- 사용자의 말은 들은 그대로 적는다. 말없이 버렸으면 지어내지 않고 무엇을 버렸는지만 적는다.
+- 적힌 것은 다시 묻지 않고 다음 화면에서 지킨다. 사용자가 규칙을 바꾸면 그 줄을 고치고 날짜를 새로 적는다.
+- 직접 고치는 파일이다. `wiki-gate`가 있다고 알려 주지만 exit code는 바꾸지 않는다.
+
+## 상황 기록 (patterns/)
+
+에이전트가 고른 안의 까닭을 다음에 그대로 쓸 수 있게 남긴다. 상황 하나에 파일 하나, 화면 하나를 넘기지
+않는다. 프로젝트가 가리키는 공용 디자인 시스템에 양식이 있으면 그것을 쓴다.
+
+```
+# <상황 이름>
+
+- 언제 쓰나:
+- 고른 것:
+- 버린 대안과 이유:
+- 쓰지 말 때:
+- 근거 링크:
+```
+
+에이전트의 선택이지 사용자의 결정이 아니다. gate 제약이 되지 않고, 더 나은 근거나 사용자의 말이 있으면
+고친다. 확정 결정이나 `rules.md`와 어긋나면 그쪽을 따른다.
 
 ## references.jsonl
 
@@ -108,8 +144,8 @@ append-only. 한 줄당 JSON 하나:
 ## tokens.json (DTCG)
 
 W3C DTCG 형식: 중첩 group, leaf에 `$type`/`$value`(선택적 `$description`). `tokens-sync`가 이를
-`--ds-<group>-<name>` CSS 변수로 flatten한다. 방향을 바꾸는 토큰 변경(예 `color-mode`)은 먼저
-wiki 결정을 거친다. `tokens.json` 자체는 결정 레코드가 아니라 materialization 입력이다.
+`--ds-<group>-<name>` CSS 변수로 flatten한다. 확정 결정이 정한 값은 그 결정을 supersede하기 전에는
+바꾸지 않는다. `tokens.json` 자체는 결정 레코드가 아니라 materialization 입력이다.
 
 ## append-only와 supersession
 
@@ -117,7 +153,7 @@ wiki 결정을 거친다. `tokens.json` 자체는 결정 레코드가 아니라 
 - `decided` 상태의 `decision.json`은 immutable하다. **단 하나의 예외**: 더 새로운 레코드가
   `supersedes=<id>`로 결정될 때, 대상 레코드에 `supersededBy`를 설정하고 `status`를 `superseded`로
   바꾸는 것만 허용된다.
-- 2라운드는 1라운드를 수정하지 않는다. 1라운드 레코드는 `proposed`로 남고, 2라운드 레코드의
+- `--narrows`는 앞 레코드를 수정하지 않는다. 앞 레코드는 `proposed`로 남고, 좁힌 레코드의
   `narrows.decision`이 그것을 가리킨다. 비교 페이지와 index는 이 관계를 역으로 계산해 표시한다.
 - `recordSha256`은 이 필드를 빈 값으로 둔 채 나머지 immutable 필드에 대해 sha256을 계산해 decide
   시점에 채운다. `wiki-audit`는 immutable 필드에 대해 `recordSha256`을 재계산해 무결성을
@@ -131,17 +167,18 @@ wiki 결정을 거친다. `tokens.json` 자체는 결정 레코드가 아니라 
 
 - 제약 없음 → **exit 0**.
 - 제약 있음 → **exit 3** (JSON + 각 제약의 한 줄 요약).
-- 모든 제안 단계는 먼저 gate를 실행해야 한다. 결과가 있으면 (a) 그 결정에 **부합**하고
-  `provenance.references`에 해당 id를 인용하거나, (b) 명시적으로 **supersede**한다.
+- `design-wiki/rules.md`가 있으면 읽으라고 한 줄 알린다. `--json`에는 `rules: { path, lines }`가 붙는다.
+  파일이 없으면 둘 다 나오지 않고, exit code는 어느 쪽이든 그대로다.
+- 화면을 만들기 전에 먼저 gate를 실행한다. 결과가 있으면 그 결정에 **부합**하게 만든다. 사용자가 바꾸자고
+  했을 때만 명시적으로 **supersede**한다. 여러 안을 제안할 때는 따른 결정의 id를 `provenance.references`에 인용한다.
 - `decided` 활성 레코드가 있는 topic에 `--supersedes` 없이 `wiki-propose`하면 exit 3.
 - `wiki-decide` 거부(exit 2): `--reason` 누락, `actor`가 `human:*`가 아님, 옵션 2개 미만,
-  wireframe sha 불일치, 다른 레코드가 `narrows`로 좁힌 1라운드 레코드(최종 라운드를 decide한다).
+  wireframe sha 불일치, 다른 레코드가 `narrows`로 좁힌 앞 레코드(좁힌 레코드를 decide한다).
 - `wiki-propose` 거부: 옵션 2개 미만·id가 kebab이 아님·id 중복(exit 2). `--narrows` 대상이 없음·`proposed`가
   아님·topic이 다름·`--picked`가 대상 옵션이 아님(exit 2), `--narrows` 없이 `--picked`·`--narrow-note`만
-  줌 또는 `--narrows`에 `--picked`가 없음(exit 1). CLI 하한은 2개이고 4~6개 규칙은
-  [proposal-procedure.md](proposal-procedure.md)의 라운드 규칙이 정한다.
-- 1라운드 레코드는 decided가 아니므로 그 자체로는 gate 제약이 되지 않는다. 두 라운드 사이의 gate 결과는
-  기존 decided 레코드만 정한다(새 topic이면 exit 0, `--supersedes`로 기존 결정을 바꾸는 중이면 그 결정 때문에
-  exit 3). 2라운드가 decide되면 그것이 새 제약이 된다.
+  줌 또는 `--narrows`에 `--picked`가 없음(exit 1). CLI 하한은 2개다. 여러 안을 언제 몇 개
+  내는지는 [proposal-procedure.md](proposal-procedure.md)가 정한다.
+- `proposed` 레코드는 gate 제약이 되지 않는다. `--supersedes`로 기존 결정을 바꾸는 중에는 새 레코드가 decide될
+  때까지 기존 결정이 제약으로 남는다(exit 3).
 
 `wiki.json`은 파생 index다: `{ schemaVersion, project, createdAt, decisions[{id,topic,status,chosen,decidedAt}] }`. 쓰기마다 재생성한다.

@@ -73,6 +73,7 @@ if grep -nE 'fetch\(|https?\.request|child_process' "$CLI" "$SKILL_DIR"/scripts/
 else ok "no network/subprocess in scripts"; fi
 # node unit tests for common
 "$NODE_BIN" --test "$SKILL_DIR/scripts/lib/common.test.mjs" >/dev/null 2>&1 && ok "common.test.mjs green" || bad "common.test.mjs green"
+"$NODE_BIN" --test "$SKILL_DIR/scripts/lib/wiki.test.mjs" >/dev/null 2>&1 && ok "wiki.test.mjs green" || bad "wiki.test.mjs green"
 
 # ---------------------------------------------------------------------------
 section "scaffold assets"

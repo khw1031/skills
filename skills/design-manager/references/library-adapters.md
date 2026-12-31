@@ -20,7 +20,7 @@ design-manager가 대상 프로젝트에 디자인 시스템 라이브러리를 
 정본이다. detection의 `recommendation.libraryForm`을 기본값으로 쓰되, 사용자가 wiki 결정으로 다른
 형태를 확정했다면 그 결정이 우선한다(`scaffold`는 확정된 형태와 충돌하면 exit 3).
 
-단일 레포에서 패키지화(`workspace-package`로 승격)는 기본값이 아니라 **wiki 옵션**으로 제안한다.
+단일 레포에서 패키지화(`workspace-package`로 승격)는 기본값이 아니다. 사용자가 원할 때만 한다.
 형태는 라이브러리의 물리적 위치·배포 경계만 정하며, 스타일 구현 방식은 아래 어댑터가 정한다.
 
 ## 어댑터별 계약 표

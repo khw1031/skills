@@ -221,8 +221,8 @@ design-wiki/detection.json 에도 같은 JSON을 쓴다. 아래는 모든 필드
   libraryPath는 그 패키지 path.
 - isMonorepo이고 existing이 없으면 → `workspace-package`를 packages/ui에 둔다. 그 경로가
   이미 다른 패키지에 점유돼 있으면 packages/design-system로 둔다.
-- monorepo가 아니면 → `in-app-module`을 src/design-system에 둔다. 패키지화는 이후 위키
-  옵션으로만 제안하고 기본값으로 삼지 않는다.
+- monorepo가 아니면 → `in-app-module`을 src/design-system에 둔다. 패키지화는 기본값으로
+  삼지 않고 사용자가 원할 때만 한다.
 
 ### styleAdapter
 

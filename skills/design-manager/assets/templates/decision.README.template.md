@@ -12,7 +12,7 @@
 - 결정자(actor): {{actor}}
 - 결정 시각(decidedAt): {{decidedAt}}
 - 대체(supersedes): {{supersedes}}
-- 좁힌 1라운드(narrows): {{narrows}}
+- 좁히기 전 제안(narrows): {{narrows}}
 
 ## 제시한 옵션 (options)
 
